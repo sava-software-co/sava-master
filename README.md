@@ -1,1 +1,17 @@
-# sava-master
+# SAVA Master
+
+Panel de SAVA para crear, suspender y dar clave nueva a los clientes de SAVA Basic y SAVA Stock,
+sin abrir un repositorio por cliente. El código no lleva claves ni datos: todo vive en Secrets y en
+las bases privadas.
+
+## Desplegar en Streamlit Community Cloud
+1. New app → este repositorio → rama `main` → archivo `app.py`.
+2. En Secrets, pegue lo de `.streamlit/secrets.toml.example` con sus valores reales.
+3. El `GITHUB_TOKEN` debe ser fine-grained, limitado a las bases de datos, con `Contents: Read and write`.
+4. `REPO_BASIC` y `REPO_STOCK` son los mismos `GITHUB_REPO` que usa cada programa.
+
+## Probar
+`pip install -r requirements.txt pytest ruff && ruff check . && pytest`
+
+## Pendiente
+- SAVA Fidelización, logo del cliente y datos de ejemplo.
