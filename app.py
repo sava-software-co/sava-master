@@ -149,7 +149,7 @@ def crear() -> None:
 def tarjeta_cliente(c: dict) -> None:
     clave = f"{core.PROGRAMAS[c['programa']]['secreto']}-{c['slug']}"
     with st.container(border=True, key=f"card_{clave}"):
-        chips = ui.chip(c["programa"], ui.AZUL)
+        chips = ui.chip(c["programa"], ui.CLARO)
         if not c["activo"]:
             chips += ui.chip("Suspendido", ui.AMBAR)
         elif c["etapa"] == "prospecto":
