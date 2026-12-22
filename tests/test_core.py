@@ -94,3 +94,32 @@ def test_catalogo_agrega_marca_y_quita_sin_perder_datos():
             c.agregar("Otro", "Demos", url)
     c.quitar("https://ejemplo.test/a")
     assert c.leer()[0]["enlaces"] == [] and c.leer()[0]["etapas"]
+
+
+def test_leer_todo_une_programas_y_sigue_si_uno_falla():
+    basic, cat = GitHubFalso(), GitHubFalso()
+    registro(basic).crear("Tienda Uno", "", "general", "#0F766E")
+    c = core.Catalogo("sava/base", "token-de-prueba", session=cat)
+    c.marcar("SAVA Basic/tienda-uno", "prospecto")
+    datos = core.leer_todo({"SAVA Basic": registro(basic), "SAVA Stock": registro(GitHubFalso(visible=False))}, c)
+    uno = datos["clientes"][0]
+    assert uno["url"].endswith("/?n=tienda-uno") and core.estado(uno) == "Prospecto"
+    assert "clave_hash" not in uno
+    assert len(datos["errores"]) == 1 and datos["errores"][0].startswith("SAVA Stock")
+
+
+def test_productos_no_repite_y_busca_sin_tildes():
+    cliente = {"slug": "uno", "nombre": "Panadería Uno", "url": "https://a.test/?n=uno", "programa": "SAVA Basic",
+               "tipo": "Tienda general", "activo": True, "etapa": "cliente"}
+    enlaces = [{"nombre": "Repetido", "categoria": "Demos", "url": "https://a.test/?n=uno"},
+               {"nombre": "Web", "categoria": "SAVA", "url": "https://web.test", "detalle": "Prospectos"},
+               {"nombre": "Malo", "categoria": "SAVA", "url": "javascript:alert(1)"}]
+    todos = core.productos([cliente], enlaces)
+    assert [e["nombre"] for e in todos] == ["Web", "Panadería Uno"]
+    assert [e["nombre"] for e in core.buscar(todos, "PANADERIA basic")] == ["Panadería Uno"]
+    assert len(core.buscar(todos, "")) == 2 and core.buscar(todos, "nada") == []
+
+
+def test_texto_legible_y_saludo():
+    assert core.texto_sobre("#1D4ED8") == "#FFFFFF" and core.texto_sobre("#FDE047") == "#0D1117"
+    assert [core.saludo(h) for h in (6, 12, 19, 2)] == ["Buenos días", "Buenas tardes", "Buenas noches", "Buenas noches"]

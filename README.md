@@ -17,4 +17,4 @@ las bases privadas.
 - SAVA Fidelización, logo del cliente y datos de ejemplo.
 
 ## Pantallas
-Inicio (panel de dirección), Crear (con vista previa), Clientes (suspender, clave nueva, prospecto o cliente) y Productos (enlaces en línea). Los enlaces y las etapas se guardan en `master/catalogo.json` de un repositorio privado, nunca aquí.
+Inicio (panel de dirección), Crear (con vista previa), Clientes (suspender, clave nueva, prospecto o cliente) y Productos (enlaces en línea). Diseño claro en `ui.py` y `.streamlit/config.toml`. Las lecturas de GitHub se guardan 5 minutos y se refrescan al guardar un cambio. Los enlaces y las etapas viven en `master/catalogo.json` de un repositorio privado, nunca aquí.

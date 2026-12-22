@@ -1,11 +1,12 @@
 [theme]
-base = "dark"
+base = "light"
 primaryColor = "#1D4ED8"
-backgroundColor = "#0D1117"
-secondaryBackgroundColor = "#1E232B"
-textColor = "#E6EDF3"
-borderColor = "#2D3441"
-baseRadius = "12px"
+backgroundColor = "#F6F8FB"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#0D1117"
+borderColor = "#DDE3EC"
+baseRadius = "10px"
+buttonRadius = "10px"
 font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
 headingFont = "Poppins:https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&display=swap"
 

@@ -14,6 +14,7 @@ import math
 import re
 import secrets
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -230,3 +231,73 @@ class Catalogo(ArchivoJson):
             datos.setdefault("etapas", {})[clave] = etapa
 
         self.actualizar(cambio, "Marca etapa")
+
+
+def leer_todo(registros: dict[str, Registro], catalogo: Catalogo) -> dict:
+    """Clientes de todos los programas y enlaces guardados, leídos en paralelo para que la app no espere.
+
+    Si un repositorio falla, lo demás se muestra igual y el fallo queda en `errores`.
+    """
+    fuentes = {**registros, "Catálogo": catalogo}
+    with ThreadPoolExecutor(max_workers=len(fuentes)) as grupo:
+        tareas = {nombre: grupo.submit(fuente.leer) for nombre, fuente in fuentes.items()}
+    leidos, errores = {}, []
+    for nombre, tarea in tareas.items():
+        try:
+            leidos[nombre] = tarea.result()[0]
+        except MasterError as error:
+            leidos[nombre] = {}
+            errores.append(f"{nombre}: {error}")
+    datos = leidos.pop("Catálogo")
+    etapas = datos.get("etapas", {})
+    clientes = []
+    for programa, contenido in leidos.items():
+        info = PROGRAMAS[programa]
+        for n in contenido.get("negocios", []):
+            etapa = etapas.get(f"{programa}/{n['slug']}", "cliente")
+            clientes.append({
+                "slug": n["slug"], "nombre": n["nombre"], "color": n.get("color", ""), "programa": programa,
+                "tipo": info["perfiles"].get(n.get("perfil", ""), "Tienda"), "activo": n.get("activo", True),
+                "etapa": etapa, "url": f"{info['url']}/?n={n['slug']}",
+            })
+    return {"clientes": clientes, "enlaces": datos.get("enlaces", []), "errores": errores}
+
+
+def estado(cliente: dict) -> str:
+    if not cliente["activo"]:
+        return "Suspendido"
+    return "Prospecto" if cliente["etapa"] == "prospecto" else "Cliente"
+
+
+def productos(clientes: list[dict], enlaces: list[dict]) -> list[dict]:
+    """Enlaces guardados más los programas creados aquí, sin repetir una misma dirección."""
+    creados = [{"nombre": c["nombre"], "url": c["url"], "detalle": f"{c['programa']} · {estado(c)}",
+                "categoria": "Demos" if c["etapa"] == "prospecto" else "Programas de clientes"} for c in clientes]
+    propios = {c["url"] for c in creados}
+    todos = creados + [e for e in enlaces if e["url"] not in propios and e["url"].startswith("https://")]
+    return sorted(todos, key=lambda e: CATEGORIAS.index(e["categoria"]) if e["categoria"] in CATEGORIAS else 99)
+
+
+def buscar(elementos: list[dict], texto: str) -> list[dict]:
+    """Coincide por nombre, detalle, programa o tipo, sin importar tildes ni mayúsculas."""
+    palabras = slugify(texto).split("-")
+    campos = ("nombre", "detalle", "programa", "tipo", "slug")
+
+    def contenido(e: dict) -> str:
+        return " ".join(slugify(str(e.get(c, ""))) for c in campos)
+
+    return [e for e in elementos if all(p in contenido(e) for p in palabras)]
+
+
+def saludo(hora: int) -> str:
+    return "Buenos días" if 5 <= hora < 12 else "Buenas tardes" if 12 <= hora < 19 else "Buenas noches"
+
+
+def texto_sobre(color: str) -> str:
+    """Blanco o grafito: el que mejor se lea encima del color (contraste WCAG)."""
+    if not _HEX.match(color.upper()):
+        return "#FFFFFF"
+    canales = [int(color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    lineal = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in canales]
+    luz = 0.2126 * lineal[0] + 0.7152 * lineal[1] + 0.0722 * lineal[2]
+    return "#FFFFFF" if 1.05 / (luz + 0.05) >= 4.5 else "#0D1117"
