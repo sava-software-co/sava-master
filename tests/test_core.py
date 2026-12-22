@@ -41,14 +41,15 @@ def test_crear_suspender_y_cambiar_clave():
     gh = GitHubFalso()
     r = registro(gh)
     slug, clave = r.crear("Perfumería Doña Ana", "", "perfumeria", "#0f766e")
+    clave = clave["Clave"]
     assert slug == "perfumeria-dona-ana" and len(clave) == 12
-    n = r.listar()[0]
+    n = r.negocios(r.leer()[0])[0]
     assert n["activo"] and n["color"] == "#0F766E" and clave not in base64.b64decode(gh.contenido).decode()
     r.activar(slug, False)
-    assert r.listar()[0]["activo"] is False
-    antes = r.listar()[0]["clave_hash"]
+    assert r.negocios(r.leer()[0])[0]["activo"] is False
+    antes = r.leer()[0]["negocios"][0]["clave_hash"]
     r.nueva_clave(slug)
-    assert r.listar()[0]["clave_hash"] != antes
+    assert r.leer()[0]["negocios"][0]["clave_hash"] != antes
     assert json.loads(base64.b64decode(gh.contenido))["version"] == 1
 
 
@@ -58,19 +59,19 @@ def test_no_duplica_ni_acepta_datos_malos():
     for args in [("Ana", "", "general"), ("", "", "general"), ("X", "admin", "general"), ("X", "", "general", "rojo")]:
         with pytest.raises(core.MasterError):
             r.crear(*args)
-    assert len(r.listar()) == 1
+    assert len(r.negocios(r.leer()[0])) == 1
 
 
 def test_token_sin_permiso_no_es_base_vacia():
     with pytest.raises(core.MasterError):
-        registro(GitHubFalso(visible=False)).listar()
+        registro(GitHubFalso(visible=False)).leer()
 
 
 def test_reintenta_si_hay_choque():
     gh = GitHubFalso()
     gh.choques = 2
     registro(gh).crear("Ana", "", "general")
-    assert len(registro(gh).listar()) == 1
+    assert len(registro(gh).leer()[0]["negocios"]) == 1
 
 
 def test_candado_bloquea_tras_cinco_fallos():
@@ -123,3 +124,27 @@ def test_productos_no_repite_y_busca_sin_tildes():
 def test_texto_legible_y_saludo():
     assert core.texto_sobre("#1D4ED8") == "#FFFFFF" and core.texto_sobre("#FDE047") == "#0D1117"
     assert [core.saludo(h) for h in (6, 12, 19, 2)] == ["Buenos días", "Buenas tardes", "Buenas noches", "Buenas noches"]
+
+
+def test_fidelizacion_crea_con_dos_pin_y_conserva_lo_que_habia():
+    gh = GitHubFalso()
+    r = core.abrir_registro("SAVA Fidelización", "sava/base", "token-de-prueba", session=gh)
+    previo = {"slug": "muestra-demo", "name": "Muestra", "active": True, "nfc_enabled": True, "otro": 1}
+    r.actualizar(lambda d: d.update(tenants=[previo]), "inicio")
+    slug, pines = r.crear("Barbería Uno", "")
+    assert slug == "barberia-uno" and [len(p) for p in pines.values()] == [6, 8]
+    guardado = base64.b64decode(gh.contenido).decode()
+    assert not any(p in guardado for p in pines.values())
+    datos = r.leer()[0]
+    assert datos["tenants"][0] == previo and datos["tenants"][1]["data_path"] == "data/negocios/barberia-uno.xlsx"
+    antes = datos["tenants"][1]["admin_pin_hash"]
+    r.activar(slug, False)
+    r.nueva_clave(slug)
+    despues = r.leer()[0]["tenants"][1]
+    assert despues["active"] is False and despues["admin_pin_hash"] != antes
+    for malo in ("mostrador", "a", "Con Espacio"):
+        with pytest.raises(core.MasterError):
+            r.crear("Otro", malo)
+    c = core.Catalogo("sava/base", "token-de-prueba", session=GitHubFalso())
+    clientes = core.leer_todo({"SAVA Fidelización": r}, c)["clientes"]
+    assert [core.estado(x) for x in clientes] == ["Prospecto", "Suspendido"]

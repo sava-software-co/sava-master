@@ -18,3 +18,6 @@ las bases privadas.
 
 ## Pantallas
 Inicio (panel de dirección), Crear (con vista previa), Clientes (suspender, clave nueva, prospecto o cliente) y Productos (enlaces en línea). Diseño claro en `ui.py` y `.streamlit/config.toml`. Las lecturas de GitHub se guardan 5 minutos y se refrescan al guardar un cambio. Los enlaces y las etapas viven en `master/catalogo.json` de un repositorio privado, nunca aquí.
+
+## Programas
+SAVA Basic y Stock (clave) y SAVA Fidelización (PIN del mostrador y de administración). Fidelización aparece al agregar `REPO_FIDELIZACION` y `GITHUB_TOKEN_FIDELIZACION` en Secrets.

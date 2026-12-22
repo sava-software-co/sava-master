@@ -1,7 +1,8 @@
 """Lógica de SAVA Master: crear, suspender y cambiar la clave de los clientes (sin interfaz).
 
-Solo toca `negocios/_registro.json` del repositorio privado de datos de cada programa,
-con el mismo formato que leen SAVA Basic y SAVA Stock (`core/tenants.py` de cada app).
+Solo toca el registro de negocios del repositorio privado de datos de cada programa, con el formato
+que lee cada app: `negocios/_registro.json` en SAVA Basic y Stock (`core/tenants.py`) y
+`data/negocios.json` en SAVA Fidelización (`sava_loyalty/tenants.py`).
 """
 
 from __future__ import annotations
@@ -9,12 +10,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import itertools
 import json
 import math
 import re
 import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import requests
 
@@ -23,12 +26,17 @@ RUTA_CATALOGO = "master/catalogo.json"  # enlaces de todo lo vendido: vive en un
 CATEGORIAS = ["SAVA", "Programas de clientes", "Páginas de pago", "Demos", "Código"]
 ETAPAS = ["cliente", "prospecto"]
 MAX_RECOMENDADO = 3  # negocios por repositorio de datos (límite de consultas a GitHub)
-CLAVE_MIN, CLAVE_MAX = 10, 64
+CLAVE_MIN = 10  # mínimo de la clave maestra
 _ITERACIONES = 600_000
 _ALFABETO = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 _HEX = re.compile(r"^#[0-9A-F]{6}$")
 _RESERVADOS = {"admin", "negocios", "registro", "sava", "api", "static", "app", "demo", "perfumes-demo"}
+
+# SAVA Fidelización tiene sus propias reglas de enlace y de PIN.
+_SLUG_FID = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}[a-z0-9]$")
+_RESERVADOS_FID = {"sava", "admin", "administracion", "api", "app", "cliente", "clientes", "mostrador", "negocio",
+                   "negocios", "nfc", "principal", "prueba-sava", "sava-software", "seguimiento", "static", "soporte"}
 
 PROGRAMAS = {
     "SAVA Basic": {
@@ -41,6 +49,13 @@ PROGRAMAS = {
         "url": "https://sava-stock.streamlit.app",
         "perfiles": {"general": "Tienda general", "estanco": "Estanco o licorera"},
     },
+    "SAVA Fidelización": {
+        "secreto": "REPO_FIDELIZACION",
+        "token": "GITHUB_TOKEN_FIDELIZACION",  # la base está en la organización: necesita su propio token
+        "url": "https://sava-fidelizacion.streamlit.app",
+        "perfiles": {"sellos": "Tarjeta de sellos"},
+        "admin": "&vista=admin",  # allí se ponen el color, el logo, la regla y el premio
+    },
 }
 
 
@@ -51,12 +66,6 @@ class MasterError(ValueError):
 def slugify(texto: str) -> str:
     tabla = str.maketrans("áéíóúüñÁÉÍÓÚÜÑ", "aeiouunAEIOUUN")
     return re.sub(r"[^a-z0-9]+", "-", texto.translate(tabla).lower()).strip("-")[:40].strip("-")
-
-
-def validar_clave(clave: str) -> str:
-    if not CLAVE_MIN <= len(clave) <= CLAVE_MAX or clave != clave.strip():
-        raise MasterError(f"La clave debe tener {CLAVE_MIN} a {CLAVE_MAX} caracteres, sin espacios en los extremos.")
-    return clave
 
 
 def generar_clave() -> str:
@@ -149,10 +158,12 @@ class Registro(ArchivoJson):
 
     ruta = RUTA_REGISTRO
 
-    def listar(self) -> list[dict]:
-        return sorted(self.leer()[0].get("negocios", []), key=lambda n: n["nombre"].lower())
+    def negocios(self, datos: dict) -> list[dict]:
+        """Los negocios del archivo con los mismos campos en todos los programas, sin claves."""
+        return [{"slug": n["slug"], "nombre": n["nombre"], "color": n.get("color", ""),
+                 "perfil": n.get("perfil", ""), "activo": n.get("activo", True)} for n in datos.get("negocios", [])]
 
-    def crear(self, nombre: str, slug: str, perfil: str, color: str = "", clave: str = "") -> tuple[str, str]:
+    def crear(self, nombre: str, slug: str, perfil: str, color: str = "") -> tuple[str, dict[str, str]]:
         nombre = " ".join(nombre.split())
         if not nombre or len(nombre) > 60:
             raise MasterError("Escriba el nombre del negocio (máximo 60 caracteres).")
@@ -162,7 +173,7 @@ class Registro(ArchivoJson):
         color = color.strip().upper()
         if color and not _HEX.match(color):
             raise MasterError("El color debe tener la forma #RRGGBB.")
-        clave = validar_clave(clave) if clave else generar_clave()
+        clave = generar_clave()
         nuevo = {"slug": slug, "nombre": nombre, "perfil": perfil, "es_demo": False,
                  "clave_hash": hashear(clave), "color": color, "logo": "", "activo": True}
 
@@ -173,7 +184,7 @@ class Registro(ArchivoJson):
             negocios.append(nuevo)
 
         self.actualizar(cambio, f"Crea negocio {slug}")
-        return slug, clave
+        return slug, {"Clave": clave}
 
     def _cambiar(self, slug: str, mensaje: str, **campos) -> None:
         def cambio(datos: dict) -> None:
@@ -188,10 +199,82 @@ class Registro(ArchivoJson):
     def activar(self, slug: str, activo: bool) -> None:
         self._cambiar(slug, f"{'Activa' if activo else 'Pausa'} {slug}", activo=activo)
 
-    def nueva_clave(self, slug: str) -> str:
+    def nueva_clave(self, slug: str) -> dict[str, str]:
         clave = generar_clave()
         self._cambiar(slug, f"Nueva clave de {slug}", clave_hash=hashear(clave))
-        return clave
+        return {"Clave": clave}
+
+
+def generar_pin(digitos: int) -> str:
+    """PIN al azar, sin patrones fáciles (111111, 123456, 987654)."""
+    while True:
+        pin = "".join(str(secrets.randbelow(10)) for _ in range(digitos))
+        if {int(b) - int(a) for a, b in itertools.pairwise(pin)} not in ({0}, {1}, {-1}):
+            return pin
+
+
+def hashear_pin(pin: str) -> str:
+    sal = secrets.token_bytes(16)
+    resumen = hashlib.pbkdf2_hmac("sha256", pin.encode(), sal, _ITERACIONES)
+    return f"pbkdf2_sha256${_ITERACIONES}${base64.b64encode(sal).decode()}${base64.b64encode(resumen).decode()}"
+
+
+class RegistroFidelizacion(ArchivoJson):
+    """Negocios de SAVA Fidelización: dos PIN (mostrador y administración) en vez de una clave."""
+
+    ruta = "data/negocios.json"
+
+    def negocios(self, datos: dict) -> list[dict]:
+        return [{"slug": t["slug"], "nombre": t["name"], "color": "", "perfil": "sellos",
+                 "activo": t.get("active", True)} for t in datos.get("tenants", [])]
+
+    @staticmethod
+    def _pines() -> tuple[dict[str, str], dict[str, str]]:
+        mostrador, administracion = generar_pin(6), generar_pin(8)
+        return ({"PIN del mostrador": mostrador, "PIN de administración": administracion},
+                {"staff_pin_hash": hashear_pin(mostrador), "admin_pin_hash": hashear_pin(administracion)})
+
+    def crear(self, nombre: str, slug: str, perfil: str = "", color: str = "") -> tuple[str, dict[str, str]]:
+        nombre = " ".join(nombre.split())
+        if not 2 <= len(nombre) <= 60:
+            raise MasterError("Escriba el nombre del negocio (2 a 60 caracteres).")
+        slug = (slug or slugify(nombre)[:32].strip("-")).strip().lower()
+        if not _SLUG_FID.match(slug) or slug in _RESERVADOS_FID:
+            raise MasterError("Ese enlace no sirve: use 3 a 32 minúsculas, números o guiones, sin palabras reservadas.")
+        pines, hashes = self._pines()
+        nuevo = {"slug": slug, "name": nombre, "data_path": f"data/negocios/{slug}.xlsx", **hashes,
+                 "nfc_enabled": True, "active": True, "created_at": datetime.now(UTC).isoformat()}
+
+        def cambio(datos: dict) -> None:
+            negocios = datos.setdefault("tenants", [])
+            if any(t["slug"] == slug for t in negocios):
+                raise MasterError(f"Ya existe un cliente con el enlace «{slug}».")
+            negocios.append(nuevo)
+
+        self.actualizar(cambio, f"negocios: alta de {slug}")
+        return slug, pines
+
+    def _cambiar(self, slug: str, mensaje: str, **campos) -> None:
+        def cambio(datos: dict) -> None:
+            actual = next((t for t in datos.get("tenants", []) if t["slug"] == slug), None)
+            if actual is None:
+                raise MasterError("Ese cliente no existe.")
+            actual.update(campos)
+
+        self.actualizar(cambio, mensaje)
+
+    def activar(self, slug: str, activo: bool) -> None:
+        self._cambiar(slug, f"negocios: {'activa' if activo else 'pausa'} {slug}", active=activo)
+
+    def nueva_clave(self, slug: str) -> dict[str, str]:
+        pines, hashes = self._pines()
+        self._cambiar(slug, f"negocios: nuevos PIN de {slug}", **hashes)
+        return pines
+
+
+def abrir_registro(programa: str, repo: str, token: str, branch: str = "main", session=None):
+    clase = RegistroFidelizacion if programa == "SAVA Fidelización" else Registro
+    return clase(repo, token, branch, session)
 
 
 class Catalogo(ArchivoJson):
@@ -233,7 +316,7 @@ class Catalogo(ArchivoJson):
         self.actualizar(cambio, "Marca etapa")
 
 
-def leer_todo(registros: dict[str, Registro], catalogo: Catalogo) -> dict:
+def leer_todo(registros: dict[str, ArchivoJson], catalogo: Catalogo) -> dict:
     """Clientes de todos los programas y enlaces guardados, leídos en paralelo para que la app no espere.
 
     Si un repositorio falla, lo demás se muestra igual y el fallo queda en `errores`.
@@ -253,13 +336,12 @@ def leer_todo(registros: dict[str, Registro], catalogo: Catalogo) -> dict:
     clientes = []
     for programa, contenido in leidos.items():
         info = PROGRAMAS[programa]
-        for n in contenido.get("negocios", []):
-            etapa = etapas.get(f"{programa}/{n['slug']}", "cliente")
-            clientes.append({
-                "slug": n["slug"], "nombre": n["nombre"], "color": n.get("color", ""), "programa": programa,
-                "tipo": info["perfiles"].get(n.get("perfil", ""), "Tienda"), "activo": n.get("activo", True),
-                "etapa": etapa, "url": f"{info['url']}/?n={n['slug']}",
-            })
+        for n in registros[programa].negocios(contenido):
+            # Los negocios «…-demo» son de muestra aunque nadie los haya marcado.
+            defecto = "prospecto" if n["slug"].endswith("-demo") else "cliente"
+            clientes.append({**n, "programa": programa, "tipo": info["perfiles"].get(n["perfil"], "Tienda"),
+                             "etapa": etapas.get(f"{programa}/{n['slug']}", defecto),
+                             "url": f"{info['url']}/?n={n['slug']}"})
     return {"clientes": clientes, "enlaces": datos.get("enlaces", []), "errores": errores}
 
 
@@ -271,7 +353,9 @@ def estado(cliente: dict) -> str:
 
 def productos(clientes: list[dict], enlaces: list[dict]) -> list[dict]:
     """Enlaces guardados más los programas creados aquí, sin repetir una misma dirección."""
-    creados = [{"nombre": c["nombre"], "url": c["url"], "detalle": f"{c['programa']} · {estado(c)}",
+    guardados = {e["url"]: e for e in enlaces}
+    creados = [{"nombre": c["nombre"], "url": c["url"],
+                "detalle": guardados.get(c["url"], {}).get("detalle") or f"{c['programa']} · {estado(c)}",
                 "categoria": "Demos" if c["etapa"] == "prospecto" else "Programas de clientes"} for c in clientes]
     propios = {c["url"] for c in creados}
     todos = creados + [e for e in enlaces if e["url"] not in propios and e["url"].startswith("https://")]

@@ -33,12 +33,19 @@ def candado() -> core.Candado:
 
 
 def programas() -> list[str]:
-    return [p for p, info in core.PROGRAMAS.items() if secreto(info["secreto"])]
+    """Programas conectados: los que tienen su repositorio y su token en Secrets."""
+    return [p for p, info in core.PROGRAMAS.items() if secreto(info["secreto"]) and secreto(info.get("token", "GITHUB_TOKEN"))]
 
 
-def registro(programa: str) -> core.Registro:
-    return core.Registro(secreto(core.PROGRAMAS[programa]["secreto"]), secreto("GITHUB_TOKEN"),
-                         secreto("GITHUB_BRANCH", "main"))
+def registro(programa: str):
+    info = core.PROGRAMAS[programa]
+    return core.abrir_registro(programa, secreto(info["secreto"]), secreto(info.get("token", "GITHUB_TOKEN")),
+                               secreto("GITHUB_BRANCH", "main"))
+
+
+def entrega(url: str, claves: dict[str, str]) -> None:
+    """Enlace y claves listos para copiar. Es la única vez que se muestran."""
+    st.code("\n".join([f"Enlace: {url}", *(f"{n}: {v}" for n, v in claves.items())]), language=None, wrap_lines=True)
 
 
 def catalogo() -> core.Catalogo:
@@ -80,7 +87,7 @@ def guardar(accion, mensaje: str) -> None:
 def ventana_clave(c: dict) -> None:
     if clave := st.session_state.get("clave_nueva"):
         st.success("Cópiala ahora: no se vuelve a mostrar.")
-        st.code(f"Enlace: {c['url']}\nClave: {clave}", language=None, wrap_lines=True)
+        entrega(c["url"], clave)
         return
     st.write(f"La clave actual de **{c['nombre']}** dejará de servir.")
     if st.button("Generar clave nueva", type="primary", width="stretch"):
@@ -155,10 +162,14 @@ def formulario(clientes: list[dict]) -> None:
         etapa = st.segmented_control("¿Para quién es?", ["prospecto", "cliente"], default="prospecto", required=True,
                                      format_func={"prospecto": "Prospecto", "cliente": "Cliente"}.get, width="stretch")
         nombre = st.text_input("Nombre del negocio", max_chars=60, live=True, placeholder="Como lo ve su clientela")
-        a, b = st.columns([3, 1])
-        perfil = a.selectbox("Tipo de negocio", list(info["perfiles"]), format_func=info["perfiles"].get,
-                             key=f"perfil-{programa}")
-        color = b.color_picker("Color", ui.AZUL)
+        if "admin" in info:  # el tipo es único y el color se elige dentro del programa
+            perfil, color = next(iter(info["perfiles"])), ui.AZUL
+            st.caption("El color, el logo y el premio se ponen después, en Administración del negocio.")
+        else:
+            a, b = st.columns([3, 1])
+            perfil = a.selectbox("Tipo de negocio", list(info["perfiles"]), format_func=info["perfiles"].get,
+                                 key=f"perfil-{programa}")
+            color = b.color_picker("Color", ui.AZUL)
         slug = st.text_input("Final del enlace (opcional)", live=True, max_chars=40,
                              placeholder=core.slugify(nombre) or "Se arma con el nombre")
     final = slug.strip().lower() or core.slugify(nombre)
@@ -174,11 +185,12 @@ def formulario(clientes: list[dict]) -> None:
         if st.button("Crear programa", type="primary", width="stretch", disabled=not nombre.strip() or repetido):
             try:
                 with st.spinner("Creando el programa…"):
-                    final, clave = registro(programa).crear(nombre, slug, perfil, color)
+                    final, claves = registro(programa).crear(nombre, slug, perfil, color)
             except core.MasterError as error:
                 st.error(str(error))
                 return
-            st.session_state.nuevo = {"nombre": nombre.strip(), "url": f"{info['url']}/?n={final}", "clave": clave}
+            st.session_state.nuevo = {"nombre": nombre.strip(), "url": f"{info['url']}/?n={final}", "claves": claves,
+                                      "admin": info.get("admin", "")}
             try:
                 catalogo().marcar(f"{programa}/{final}", etapa)
             except core.MasterError:
@@ -189,20 +201,26 @@ def formulario(clientes: list[dict]) -> None:
 
 def crear() -> None:
     if nuevo := st.session_state.get("nuevo"):
-        ui.titulo(f"{nuevo['nombre']} ya está creado", "Copia la clave ahora: no se vuelve a mostrar.")
+        ui.titulo(f"{nuevo['nombre']} ya está creado", "Copia el acceso ahora: no se vuelve a mostrar.")
         with st.container(key="panel_listo"):
-            st.code(f"Enlace: {nuevo['url']}\nClave: {nuevo['clave']}", language=None, wrap_lines=True)
+            entrega(nuevo["url"], nuevo["claves"])
             a, b, c = st.columns(3)
             a.link_button("Abrir programa", nuevo["url"], icon=":material/open_in_new:", type="primary", width="stretch")
             texto = f"Hola, este es el programa de {nuevo['nombre']}, hecho por SAVA: {nuevo['url']}"
             b.link_button("Enviar por WhatsApp", f"https://wa.me/?text={quote(texto)}", icon=":material/send:",
                           width="stretch")
             c.button("Crear otro", icon=":material/add:", width="stretch", on_click=st.session_state.pop, args=("nuevo",))
-            st.caption("El mensaje de WhatsApp lleva solo el enlace. La clave la envías tú aparte.")
+            if nuevo["admin"]:
+                st.info("Falta un paso: entra a Administración con su PIN y pon el nombre, el color, el logo y el premio. "
+                        f"[Abrir Administración]({nuevo['url']}{nuevo['admin']})")
+            st.caption("El mensaje de WhatsApp lleva solo el enlace. El acceso lo envías tú aparte.")
         return
     ui.titulo("Crear un programa", "Elige, escribe el nombre y entrégalo con su enlace y su clave.")
     if programas():
         formulario(cargar()["clientes"])
+        for p, info in core.PROGRAMAS.items():
+            if p not in programas():
+                st.caption(f"{p} aún no está conectado: faltan `{info['secreto']}` y su token en Secrets.")
     else:
         st.warning("Configura `REPO_BASIC` o `REPO_STOCK` en Secrets.")
 
