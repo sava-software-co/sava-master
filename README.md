@@ -15,3 +15,6 @@ las bases privadas.
 
 ## Pendiente
 - SAVA Fidelización, logo del cliente y datos de ejemplo.
+
+## Pantallas
+Inicio (panel de dirección), Crear (con vista previa), Clientes (suspender, clave nueva, prospecto o cliente) y Productos (enlaces en línea). Los enlaces y las etapas se guardan en `master/catalogo.json` de un repositorio privado, nunca aquí.

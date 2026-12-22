@@ -1,0 +1,16 @@
+[theme]
+base = "dark"
+primaryColor = "#2563EB"
+backgroundColor = "#0D1117"
+secondaryBackgroundColor = "#1E232B"
+textColor = "#E6EDF3"
+borderColor = "#2D3441"
+baseRadius = "12px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
+headingFont = "Poppins:https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&display=swap"
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

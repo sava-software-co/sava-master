@@ -81,3 +81,16 @@ def test_candado_bloquea_tras_cinco_fallos():
     assert not c.probar("clave-correcta", "clave-correcta") and c.minutos_bloqueado() == 15
     ahora[0] = 901
     assert c.probar("clave-correcta", "clave-correcta")
+
+
+def test_catalogo_agrega_marca_y_quita_sin_perder_datos():
+    c = core.Catalogo("sava/base", "token-de-prueba", session=GitHubFalso())
+    c.agregar("Demo", "Demos", "https://ejemplo.test/a", "para probar")
+    c.marcar("SAVA Basic/ana", "prospecto")
+    datos = c.leer()[0]
+    assert datos["etapas"] == {"SAVA Basic/ana": "prospecto"} and len(datos["enlaces"]) == 1
+    for url in ["http://x.test", "javascript:alert(1)", "https://ejemplo.test/a", "https://a b"]:
+        with pytest.raises(core.MasterError):
+            c.agregar("Otro", "Demos", url)
+    c.quitar("https://ejemplo.test/a")
+    assert c.leer()[0]["enlaces"] == [] and c.leer()[0]["etapas"]

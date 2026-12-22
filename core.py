@@ -18,6 +18,9 @@ import time
 import requests
 
 RUTA_REGISTRO = "negocios/_registro.json"
+RUTA_CATALOGO = "master/catalogo.json"  # enlaces de todo lo vendido: vive en una base privada, nunca en el código
+CATEGORIAS = ["SAVA", "Programas de clientes", "Páginas de pago", "Demos", "Código"]
+ETAPAS = ["cliente", "prospecto"]
 MAX_RECOMENDADO = 3  # negocios por repositorio de datos (límite de consultas a GitHub)
 CLAVE_MIN, CLAVE_MAX = 10, 64
 _ITERACIONES = 600_000
@@ -89,50 +92,64 @@ class Candado:
         return False
 
 
-class Registro:
-    """Registro de clientes de un programa, vía la API de contenidos de GitHub."""
+class ArchivoJson:
+    """Un archivo JSON de un repositorio privado, vía la API de contenidos de GitHub."""
+
+    ruta = ""
 
     def __init__(self, repo: str, token: str, branch: str = "main", session=None) -> None:
         if "/" not in (repo or "") or not token:
             raise MasterError("Falta el repositorio de datos o el GITHUB_TOKEN en Secrets.")
-        self._url = f"https://api.github.com/repos/{repo}/contents/{RUTA_REGISTRO}"
         self._repo_url = f"https://api.github.com/repos/{repo}"
+        self._url = f"{self._repo_url}/contents/{self.ruta}"
         self._branch = branch
         self._http = session or requests.Session()
         self._headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
 
-    def _leer(self) -> tuple[list[dict], str | None]:
-        r = self._http.get(self._url, params={"ref": self._branch}, headers=self._headers, timeout=20)
+    def _pedir(self, metodo: str, url: str, **extra):
+        try:
+            return getattr(self._http, metodo)(url, headers=self._headers, timeout=20, **extra)
+        except requests.RequestException as error:
+            raise MasterError("Sin conexión con GitHub. Intente de nuevo.") from error
+
+    def leer(self) -> tuple[dict, str | None]:
+        r = self._pedir("get", self._url, params={"ref": self._branch})
         if r.status_code == 404:
             # Un 404 también sale si el token perdió el permiso: se confirma que el repositorio se ve
-            # antes de tratar el registro como vacío, para no sobrescribir clientes.
-            if self._http.get(self._repo_url, headers=self._headers, timeout=20).status_code != 200:
+            # antes de tratar el archivo como vacío, para no sobrescribir datos.
+            if self._pedir("get", self._repo_url).status_code != 200:
                 raise MasterError("No se puede ver el repositorio de datos. Revise el token y su permiso.")
-            return [], None
+            return {}, None
         if r.status_code != 200:
-            raise MasterError(f"GitHub respondió {r.status_code} al leer los clientes.")
+            raise MasterError(f"GitHub respondió {r.status_code} al leer los datos.")
         datos = r.json()
-        crudo = json.loads(base64.b64decode(datos["content"]).decode("utf-8"))
-        return crudo["negocios"], datos["sha"]
+        return json.loads(base64.b64decode(datos["content"]).decode("utf-8")), datos["sha"]
 
-    def listar(self) -> list[dict]:
-        return sorted(self._leer()[0], key=lambda n: n["nombre"].lower())
-
-    def _escribir(self, cambio, mensaje: str) -> None:
+    def actualizar(self, cambio, mensaje: str) -> None:
         for _ in range(3):
-            negocios, sha = self._leer()
-            cambio(negocios)
-            texto = json.dumps({"version": 1, "negocios": negocios}, ensure_ascii=False, indent=2)
+            contenido, sha = self.leer()
+            cambio(contenido)
+            contenido["version"] = 1
+            texto = json.dumps(contenido, ensure_ascii=False, indent=2)
             cuerpo = {"message": mensaje, "branch": self._branch,
                       "content": base64.b64encode(texto.encode()).decode()}
             if sha:
                 cuerpo["sha"] = sha
-            r = self._http.put(self._url, json=cuerpo, headers=self._headers, timeout=20)
+            r = self._pedir("put", self._url, json=cuerpo)
             if r.status_code in (200, 201):
                 return
             if r.status_code not in (409, 422):
                 raise MasterError(f"GitHub respondió {r.status_code}: no se guardó nada.")
         raise MasterError("Los datos cambiaron mientras se guardaba. Intente de nuevo.")
+
+
+class Registro(ArchivoJson):
+    """Clientes de un programa (SAVA Basic o SAVA Stock)."""
+
+    ruta = RUTA_REGISTRO
+
+    def listar(self) -> list[dict]:
+        return sorted(self.leer()[0].get("negocios", []), key=lambda n: n["nombre"].lower())
 
     def crear(self, nombre: str, slug: str, perfil: str, color: str = "", clave: str = "") -> tuple[str, str]:
         nombre = " ".join(nombre.split())
@@ -148,22 +165,24 @@ class Registro:
         nuevo = {"slug": slug, "nombre": nombre, "perfil": perfil, "es_demo": False,
                  "clave_hash": hashear(clave), "color": color, "logo": "", "activo": True}
 
-        def cambio(negocios: list[dict]) -> None:
+        def cambio(datos: dict) -> None:
+            negocios = datos.setdefault("negocios", [])
             if any(n["slug"] == slug for n in negocios):
                 raise MasterError(f"Ya existe un cliente con el enlace «{slug}».")
             negocios.append(nuevo)
 
-        self._escribir(cambio, f"Crea negocio {slug}")
+        self.actualizar(cambio, f"Crea negocio {slug}")
         return slug, clave
 
     def _cambiar(self, slug: str, mensaje: str, **campos) -> None:
-        def cambio(negocios: list[dict]) -> None:
+        def cambio(datos: dict) -> None:
+            negocios = datos.get("negocios", [])
             actual = next((n for n in negocios if n["slug"] == slug), None)
             if actual is None:
                 raise MasterError("Ese cliente no existe.")
             actual.update(campos)
 
-        self._escribir(cambio, mensaje)
+        self.actualizar(cambio, mensaje)
 
     def activar(self, slug: str, activo: bool) -> None:
         self._cambiar(slug, f"{'Activa' if activo else 'Pausa'} {slug}", activo=activo)
@@ -172,3 +191,42 @@ class Registro:
         clave = generar_clave()
         self._cambiar(slug, f"Nueva clave de {slug}", clave_hash=hashear(clave))
         return clave
+
+
+class Catalogo(ArchivoJson):
+    """Enlaces de todo lo que SAVA tiene en línea y qué programas son de prospectos."""
+
+    ruta = RUTA_CATALOGO
+
+    def agregar(self, nombre: str, categoria: str, url: str, detalle: str = "") -> None:
+        nombre, url, detalle = " ".join(nombre.split()), url.strip(), " ".join(detalle.split())
+        if not nombre or len(nombre) > 60:
+            raise MasterError("Escriba el nombre (máximo 60 caracteres).")
+        if categoria not in CATEGORIAS:
+            raise MasterError("Elija una categoría de la lista.")
+        if not url.startswith("https://") or any(c.isspace() for c in url):
+            raise MasterError("El enlace debe empezar por https:// y no llevar espacios.")
+
+        def cambio(datos: dict) -> None:
+            enlaces = datos.setdefault("enlaces", [])
+            if any(e["url"] == url for e in enlaces):
+                raise MasterError("Ese enlace ya está guardado.")
+            enlaces.append({"nombre": nombre, "categoria": categoria, "url": url, "detalle": detalle})
+
+        self.actualizar(cambio, "Agrega un enlace")
+
+    def quitar(self, url: str) -> None:
+        def cambio(datos: dict) -> None:
+            datos["enlaces"] = [e for e in datos.get("enlaces", []) if e["url"] != url]
+
+        self.actualizar(cambio, "Quita un enlace")
+
+    def marcar(self, clave: str, etapa: str) -> None:
+        """`clave` = «programa/enlace». Se guarda aquí porque los programas reescriben su registro."""
+        if etapa not in ETAPAS:
+            raise MasterError("Etapa desconocida.")
+
+        def cambio(datos: dict) -> None:
+            datos.setdefault("etapas", {})[clave] = etapa
+
+        self.actualizar(cambio, "Marca etapa")
