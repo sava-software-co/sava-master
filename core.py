@@ -27,6 +27,9 @@ CATEGORIAS = ["SAVA", "Programas de clientes", "Páginas de pago", "Demos", "Có
 ETAPAS = ["cliente", "prospecto"]
 MAX_RECOMENDADO = 3  # negocios por repositorio de datos (límite de consultas a GitHub)
 CLAVE_MIN = 10  # mínimo de la clave maestra
+SESION_MIN = 30  # minutos sin uso antes de pedir otra vez la clave maestra
+_ESPERAS_S = (0.4, 1.2)  # pausas antes de cada reintento de lectura, para no trabar la pantalla
+_PASAJEROS = {429, 500, 502, 503, 504}  # respuestas de GitHub que suelen pasar solas
 _ITERACIONES = 600_000
 _ALFABETO = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
@@ -117,10 +120,25 @@ class ArchivoJson:
         self._headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}
 
     def _pedir(self, metodo: str, url: str, **extra):
-        try:
-            return getattr(self._http, metodo)(url, headers=self._headers, timeout=20, **extra)
-        except requests.RequestException as error:
-            raise MasterError("Sin conexión con GitHub. Intente de nuevo.") from error
+        """Las lecturas se reintentan dos veces si la red o GitHub fallan un momento.
+
+        Las escrituras no: un envío que pareció fallar pudo haberse guardado, y repetirlo sin leer de
+        nuevo podría duplicar el cambio. `actualizar` ya vuelve a leer antes de cada intento.
+        """
+        intentos = 1 + (len(_ESPERAS_S) if metodo == "get" else 0)
+        for intento in range(intentos):
+            try:
+                r = getattr(self._http, metodo)(url, headers=self._headers, timeout=15, **extra)
+            except requests.RequestException as error:
+                if intento + 1 == intentos:
+                    raise MasterError("Sin conexión con GitHub. Intente de nuevo.") from error
+            else:
+                if r.status_code not in _PASAJEROS or intento + 1 == intentos:
+                    return r
+            self._dormir(_ESPERAS_S[intento])
+        raise MasterError("Sin conexión con GitHub. Intente de nuevo.")  # no se llega aquí
+
+    _dormir = staticmethod(time.sleep)
 
     def leer(self) -> tuple[dict, str | None]:
         r = self._pedir("get", self._url, params={"ref": self._branch})
@@ -371,6 +389,17 @@ def buscar(elementos: list[dict], texto: str) -> list[dict]:
         return " ".join(slugify(str(e.get(c, ""))) for c in campos)
 
     return [e for e in elementos if all(p in contenido(e) for p in palabras)]
+
+
+def sesion_vigente(ultimo_uso: float | None, ahora: float, minutos: int = SESION_MIN) -> bool:
+    """La sesión se cierra sola tras `minutos` sin uso, por si el equipo queda abierto."""
+    return ultimo_uso is not None and 0 <= ahora - ultimo_uso < minutos * 60
+
+
+def aviso_guardado(detalle: str = "") -> str:
+    """Texto del aviso corto que sale tras cada guardado."""
+    detalle = " ".join(detalle.split())
+    return f"Cambio guardado · {detalle}" if detalle else "Cambio guardado"
 
 
 def saludo(hora: int) -> str:

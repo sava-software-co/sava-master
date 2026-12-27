@@ -1,17 +1,25 @@
 [theme]
 base = "light"
 primaryColor = "#1D4ED8"
-backgroundColor = "#F6F8FB"
+backgroundColor = "#F8FAFC"
 secondaryBackgroundColor = "#FFFFFF"
-textColor = "#0D1117"
-borderColor = "#DDE3EC"
-baseRadius = "10px"
-buttonRadius = "10px"
-font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap"
-headingFont = "Poppins:https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&display=swap"
+textColor = "#0F172A"
+borderColor = "#E2E8F0"
+baseRadius = "12px"
+buttonRadius = "14px"
+font = "Inter:https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
+headingFont = "Poppins:https://fonts.googleapis.com/css2?family=Poppins:wght@600;700;800;900&display=swap"
 
 [client]
+# Sin menú de Streamlit; los íconos que pone Streamlit Cloud (GitHub, lápiz, compartir, estrella) los oculta ui.py
 toolbarMode = "minimal"
+# A quien entra nunca se le muestra el detalle técnico de un error (rutas, código)
+showErrorDetails = "none"
+showErrorLinks = false
+
+[server]
+# Sirve static/logo_claro.png (solo el logo público, nada privado va en static/)
+enableStaticServing = true
 
 [browser]
 gatherUsageStats = false

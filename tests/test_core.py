@@ -148,3 +148,61 @@ def test_fidelizacion_crea_con_dos_pin_y_conserva_lo_que_habia():
     c = core.Catalogo("sava/base", "token-de-prueba", session=GitHubFalso())
     clientes = core.leer_todo({"SAVA Fidelización": r}, c)["clientes"]
     assert [core.estado(x) for x in clientes] == ["Prospecto", "Suspendido"]
+
+
+class GitHubInestable(GitHubFalso):
+    """Falla las primeras lecturas como lo haría una red lenta o un GitHub ocupado."""
+
+    def __init__(self, fallos):
+        super().__init__()
+        self.fallos, self.lecturas = list(fallos), 0
+
+    def get(self, url, **extra):
+        self.lecturas += 1
+        if self.fallos:
+            fallo = self.fallos.pop(0)
+            if fallo == "red":
+                raise core.requests.ConnectionError("corte")
+            return Resp(fallo)
+        return super().get(url, **extra)
+
+
+def test_lectura_se_recupera_de_fallos_pasajeros(monkeypatch):
+    monkeypatch.setattr(core.ArchivoJson, "_dormir", staticmethod(lambda _s: None))
+    gh = GitHubInestable(["red", 503])
+    gh.contenido = base64.b64encode(json.dumps({"negocios": []}).encode()).decode()
+    assert registro(gh).leer() == ({"negocios": []}, "0")
+    assert gh.lecturas == 3
+
+
+def test_lectura_avisa_si_la_falla_sigue(monkeypatch):
+    monkeypatch.setattr(core.ArchivoJson, "_dormir", staticmethod(lambda _s: None))
+    with pytest.raises(core.MasterError, match="Sin conexión"):
+        registro(GitHubInestable(["red", "red", "red"])).leer()
+    with pytest.raises(core.MasterError, match="502"):
+        registro(GitHubInestable([502, 502, 502])).leer()
+
+
+def test_escritura_no_se_repite_sola(monkeypatch):
+    monkeypatch.setattr(core.ArchivoJson, "_dormir", staticmethod(lambda _s: None))
+
+    class SinRed(GitHubFalso):
+        envios = 0
+
+        def put(self, url, json=None, **_):
+            self.envios += 1
+            raise core.requests.Timeout("lento")
+
+    gh = SinRed()
+    with pytest.raises(core.MasterError, match="Sin conexión"):
+        registro(gh).crear("Tienda La Esquina", "", "general")
+    assert gh.envios == 1
+
+
+def test_sesion_y_aviso_de_guardado():
+    assert core.sesion_vigente(1000.0, 1000.0 + 29 * 60)
+    assert not core.sesion_vigente(1000.0, 1000.0 + 31 * 60)
+    assert not core.sesion_vigente(None, 5.0)
+    assert not core.sesion_vigente(2000.0, 1000.0)  # reloj hacia atrás: se pide la clave otra vez
+    assert core.aviso_guardado("Tienda  quedó activa") == "Cambio guardado · Tienda quedó activa"
+    assert core.aviso_guardado() == "Cambio guardado"

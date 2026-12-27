@@ -11,13 +11,16 @@ las bases privadas.
 4. `REPO_BASIC` y `REPO_STOCK` son los mismos `GITHUB_REPO` que usa cada programa.
 
 ## Probar
-`pip install -r requirements.txt pytest ruff && ruff check . && pytest`
+`pip install -r requirements.txt pytest ruff && ruff check . && pytest` (incluye un recorrido de las pantallas sin GitHub)
 
 ## Pendiente
 - SAVA Fidelización, logo del cliente y datos de ejemplo.
 
 ## Pantallas
-Inicio (panel de dirección), Crear (con vista previa), Clientes (suspender, clave nueva, prospecto o cliente) y Productos (enlaces en línea). Diseño claro en `ui.py` y `.streamlit/config.toml`. Las lecturas de GitHub se guardan 5 minutos y se refrescan al guardar un cambio. Los enlaces y las etapas viven en `master/catalogo.json` de un repositorio privado, nunca aquí.
+Inicio (panel de dirección), Crear (tres pasos con vista previa), Clientes (suspender, clave nueva, prospecto o
+cliente) y Productos (enlaces en línea). El diseño sigue la página de pagos de SAVA: fondo grafito, logo en blanco,
+accesos rápidos y tarjetas blancas (`ui.py`). La barra de Streamlit (GitHub, lápiz, compartir, estrella) va oculta.
+Tras cada guardado sale el aviso «Cambio guardado». Seguridad: ver `SECURITY.md`. Las lecturas de GitHub se guardan 5 minutos y se refrescan al guardar un cambio. Los enlaces y las etapas viven en `master/catalogo.json` de un repositorio privado, nunca aquí.
 
 ## Programas
 SAVA Basic y Stock (clave) y SAVA Fidelización (PIN del mostrador y de administración). Fidelización aparece al agregar `REPO_FIDELIZACION` y `GITHUB_TOKEN_FIDELIZACION` en Secrets.
