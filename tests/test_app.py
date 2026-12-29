@@ -1,5 +1,6 @@
 """Recorre las pantallas de SAVA Master sin GitHub: entra, cambia de pantalla y guarda un cambio."""
 
+import time
 from pathlib import Path
 
 import pytest
@@ -54,6 +55,7 @@ def directo(monkeypatch, llamada: str):
     at = AppTest.from_string(f"import sys\nsys.path.insert(0, {raiz!r})\nimport app\n{llamada}\n", default_timeout=30)
     at.secrets.update({"MASTER_PASSWORD": CLAVE, "GITHUB_TOKEN": "token-de-prueba", "REPO_BASIC": "sava/base",
                        "REPO_FIDELIZACION": "sava/fid", "GITHUB_TOKEN_FIDELIZACION": "token-de-prueba"})
+    at.session_state["ultimo"] = time.time()
     return at.run()
 
 
@@ -166,3 +168,25 @@ def test_seguridad_muestra_lo_pendiente(monkeypatch):
 def test_sin_fidelizacion_dice_que_falta(app):
     at = entrar(app)
     assert any("REPO_FIDELIZACION" in i.value and "GITHUB_TOKEN_FIDELIZACION" in i.value for i in at.info)
+
+
+def test_guardar_con_la_sesion_vencida_no_cambia_nada(monkeypatch):
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS | {"clientes": [FID]})
+    monkeypatch.setattr(core.RegistroFidelizacion, "cambiar_pin", lambda *_a, **_k: pytest.fail("sesión vencida"))
+    at = directo(monkeypatch, "app.pantalla_pin()")
+    at.session_state["ultimo"] = 0.0
+    next(b for b in at.button if b.label == "Cambiar PIN del mostrador").click().run()
+    assert not at.exception and not at.code
+
+
+def test_respaldo_exige_la_clave_maestra(monkeypatch):
+    hechos = []
+    monkeypatch.setattr(core, "respaldar", lambda fuentes: hechos.append(list(fuentes)) or b"zip")
+    at = directo(monkeypatch, "app.ventana_respaldo()")
+    for clave in ("mala-clave-123", CLAVE):
+        assert hechos == []
+        next(t for t in at.text_input if t.label.startswith("Vuelve")).input(clave)
+        next(b for b in at.button if b.label == "Preparar respaldo").click().run()
+        if clave != CLAVE:
+            assert any("Clave incorrecta" in e.value for e in at.error)
+    assert not at.exception and hechos == [["SAVA Basic", "SAVA Fidelización", "Catálogo"]]

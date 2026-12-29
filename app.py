@@ -103,8 +103,18 @@ def avisar(detalle: str = "") -> None:
     st.session_state.aviso = core.aviso_guardado(detalle)
 
 
+def sesion_al_dia() -> bool:
+    """Las ventanas y fragmentos no pasan por el control de arriba: cada guardado lo revisa aquí."""
+    if not core.sesion_vigente(st.session_state.get("ultimo"), time.time()):
+        return False
+    st.session_state.ultimo = time.time()
+    return True
+
+
 def guardar(accion, detalle: str) -> None:
     """Ejecuta un cambio, avisa y refresca. Si falla, el error se muestra donde se pulsó."""
+    if not sesion_al_dia():
+        st.rerun(scope="app")
     try:
         with st.spinner("Guardando…"):
             accion()
@@ -135,6 +145,8 @@ def elegir_pines(roles, clave: str, pregunta: str = "¿Cómo lo quieres?") -> di
 
 def cambiar_acceso(c: dict, accion) -> None:
     """Guarda el PIN o la clave y lo deja en pantalla una sola vez, en el mismo lugar."""
+    if not sesion_al_dia():
+        st.rerun(scope="app")
     try:
         with st.spinner("Guardando…"):
             claves = accion()
@@ -215,6 +227,36 @@ def ventana_negocio(c: dict) -> None:
             guardar(lambda: registro(c["programa"]).activar(c["slug"], True), f"{c['nombre']} está activo")
     else:
         panel_acceso(c)
+
+
+@st.dialog("Descargar respaldo", icon=":material/cloud_download:")
+def ventana_respaldo() -> None:
+    if copia := st.session_state.get("respaldo"):
+        ui.listo("El respaldo está listo y completo.")
+        st.download_button("Guardar en este equipo", copia["datos"], copia["nombre"], "application/zip", type="primary",
+                           icon=":material/download:", width="stretch", on_click="ignore")
+        st.caption("Trae datos de los clientes: guárdalo en un lugar privado y no lo mandes por WhatsApp.")
+        return
+    st.write("Baja en un solo archivo la copia de: " + ", ".join(programas()) + ".")
+    with st.form("respaldo_form", border=False):
+        clave = st.text_input("Vuelve a escribir la clave maestra", type="password")
+        enviado = st.form_submit_button("Preparar respaldo", type="primary", width="stretch")
+    if not enviado:
+        return
+    if not sesion_al_dia():
+        st.rerun(scope="app")
+    if not candado().probar(clave, secreto("MASTER_PASSWORD")):
+        minutos = candado().minutos_bloqueado()
+        st.error(f"Demasiados intentos. Espera {minutos} min." if minutos else "Clave incorrecta.")
+        return
+    try:
+        with st.spinner("Copiando las bases…"):
+            datos = core.respaldar({p: registro(p) for p in programas()} | {"Catálogo": catalogo()})
+    except core.MasterError as error:
+        st.error(str(error))
+        return
+    st.session_state.respaldo = {"datos": datos, "nombre": f"respaldo-sava-{datetime.now(core.BOGOTA):%Y-%m-%d-%H%M}.zip"}
+    st.rerun(scope="fragment")
 
 
 @st.dialog("Agregar enlace", icon=":material/add_link:")
@@ -350,6 +392,8 @@ def formulario(clientes: list[dict]) -> None:
         incompleto = not nombre.strip() or any(not v.strip() for v in escritos.values())
         extra = {"elegidos": escritos} if escritos else {}
         if st.button("Crear programa", type="primary", width="stretch", disabled=incompleto or repetido):
+            if not sesion_al_dia():
+                st.rerun(scope="app")
             try:
                 with st.spinner("Creando el programa…"):
                     final, claves = registro(programa).crear(nombre, slug, perfil, color, **extra)
@@ -495,6 +539,13 @@ def pantalla_seguridad() -> None:
         if b.button("Revisar de nuevo", icon=":material/refresh:", width="stretch"):
             olvidar_lecturas()
             st.rerun()
+    with st.container(key="panel_respaldo"):
+        a, b = st.columns([3, 1], vertical_alignment="center")
+        with a:
+            ui.cabeza("Respaldo de las bases", "Descarga una copia y guárdala fuera de GitHub, por ejemplo cada semana.")
+        if b.button("Descargar respaldo", icon=":material/cloud_download:", type="primary", width="stretch"):
+            st.session_state.pop("respaldo", None)
+            ventana_respaldo()
     with st.container(key="panel_accesos_seg"):
         ui.cabeza("PIN y claves de los negocios", "Aquí nunca se guardan a la vista: solo su versión cifrada.", len(clientes))
         if not accesos:
@@ -607,6 +658,7 @@ if dentro:
     st.session_state.ultimo = time.time()
     if st.session_state.get("pantalla") != pagina.url_path:  # un PIN recién creado no queda a la vista al salir
         st.session_state.pop("entregar", None)
+        st.session_state.pop("respaldo", None)
         st.session_state.pantalla = pagina.url_path
     if aviso := st.session_state.pop("aviso", None):
         st.toast(aviso, icon=":material/check_circle:")

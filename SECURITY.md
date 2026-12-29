@@ -12,6 +12,7 @@ Protocolo de ciberseguridad de SAVA: seguridad ante todo, con privacidad, buen f
   Al salir de la pantalla, el PIN recién creado deja de verse. Cambiar uno cierra las sesiones abiertas con el anterior.
 - **Revisión:** la pantalla Seguridad avisa si una base es pública, si el permiso de GitHub vence en 21 días o menos y
   si un acceso falta o tiene un cifrado viejo. Nunca muestra el PIN, la clave ni su resumen.
+- **Respaldo:** se descarga completo o no se entrega, y exige volver a escribir la clave maestra.
 - **Datos:** viven en repositorios privados. El código público no lleva claves, tokens ni nombres de clientes.
 - **Pantalla:** todo texto que entra se escapa antes de dibujarse; los enlaces del catálogo deben ser `https://`.
 - **Errores:** a quien entra nunca se le muestra el detalle técnico (`showErrorDetails = "none"`).

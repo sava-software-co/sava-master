@@ -23,6 +23,7 @@ las bases privadas.
 - **PIN y claves:** cambia el PIN del mostrador, el de administración o los dos, y la clave de Basic y Stock.
 - **Seguridad:** revisión en vivo de cada base (privada, permiso, últimos cambios) y del cifrado de cada acceso.
   Si existe `master/auditoria.json` en la base privada, muestra también el último informe de auditoría.
+- **Respaldo:** en Seguridad, un ZIP con todas las bases conectadas; pide otra vez la clave maestra.
 - **Enlaces:** todo lo que está en línea.
 
 El diseño (`ui.py`) sigue la página de pagos de SAVA. La barra de Streamlit va oculta.

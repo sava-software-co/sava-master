@@ -17,6 +17,7 @@ import math
 import re
 import secrets
 import time
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from zoneinfo import ZoneInfo
@@ -198,6 +199,23 @@ class ArchivoJson:
             for c in h.json()]
         return {"privada": r.json().get("private") is True, "historial": h.status_code == 200, "cambios": cambios,
                 "vence": leer_vencimiento(r.headers.get("github-authentication-token-expiration", ""))}
+
+    def descargar(self) -> bytes:
+        """La base completa en un ZIP, tal como está ahora. GitHub redirige a otro servidor y `requests` no le manda el token."""
+        r = self._pedir("get", f"{self._repo_url}/zipball/{self._branch}")
+        if r.status_code != 200:
+            raise MasterError(f"GitHub respondió {r.status_code} al descargar la base.")
+        try:
+            danado = zipfile.ZipFile(io.BytesIO(r.content)).testzip()
+        except zipfile.BadZipFile:
+            danado = "todo"
+        if danado:
+            raise MasterError("La copia llegó dañada. Intenta de nuevo.")
+        return r.content
+
+    @property
+    def base(self) -> str:
+        return self._repo_url
 
     def actualizar(self, cambio, mensaje: str) -> None:
         for _ in range(3):
@@ -523,6 +541,22 @@ def auditar(registros: dict[str, ArchivoJson], auditoria: Auditoria, ahora: date
     except (MasterError, ValueError):
         informe = {}
     return {"bases": bases, "informe": informe}
+
+
+def respaldar(fuentes: dict[str, ArchivoJson]) -> bytes:
+    """Un ZIP con la copia de cada base, sin repetir repositorios. Si una falla no se entrega nada: un respaldo
+    incompleto que parece completo es peor que ninguno."""
+    unicas: dict[str, tuple[str, ArchivoJson]] = {}
+    for nombre, fuente in fuentes.items():
+        unicas.setdefault(fuente.base, (nombre, fuente))
+    salida = io.BytesIO()
+    with zipfile.ZipFile(salida, "w", zipfile.ZIP_STORED) as paquete:
+        for nombre, fuente in unicas.values():
+            try:
+                paquete.writestr(f"{slugify(nombre)}.zip", fuente.descargar())
+            except MasterError as error:
+                raise MasterError(f"No se hizo el respaldo. {nombre}: {error}") from error
+    return salida.getvalue()
 
 
 def limpiar_informe(datos: dict) -> dict:

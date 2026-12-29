@@ -296,3 +296,37 @@ def test_auditar_sigue_si_una_base_falla_y_limpia_el_informe():
 
 def test_qr_es_una_imagen():
     assert core.qr_png("https://ejemplo.test/?n=uno").startswith(b"\x89PNG")
+
+
+class GitHubZip:
+    def __init__(self, contenido, status=200):
+        self.contenido, self.status = contenido, status
+
+    def get(self, url, **_):
+        r = Resp(self.status)
+        r.content = self.contenido
+        return r
+
+
+def un_zip():
+    salida = core.io.BytesIO()
+    with core.zipfile.ZipFile(salida, "w") as z:
+        z.writestr("data/negocios.json", "{}")
+    return salida.getvalue()
+
+
+def test_respaldo_junta_las_bases_sin_repetir():
+    gh = GitHubZip(un_zip())
+    datos = core.respaldar({"SAVA Basic": core.Registro("sava/a", "t", session=gh),
+                            "SAVA Fidelización": core.RegistroFidelizacion("sava/b", "t", session=gh),
+                            "Catálogo": core.Catalogo("sava/a", "t", session=gh)})
+    with core.zipfile.ZipFile(core.io.BytesIO(datos)) as z:
+        assert z.namelist() == ["sava-basic.zip", "sava-fidelizacion.zip"]
+        assert z.read("sava-basic.zip") == un_zip()
+
+
+@pytest.mark.parametrize("malo", [GitHubZip(b"", 404), GitHubZip(b"no es un zip")])
+def test_respaldo_incompleto_no_se_entrega(malo):
+    with pytest.raises(core.MasterError, match="No se hizo el respaldo. SAVA Stock"):
+        core.respaldar({"SAVA Basic": core.Registro("sava/a", "t", session=GitHubZip(un_zip())),
+                        "SAVA Stock": core.Registro("sava/b", "t", session=malo)})
