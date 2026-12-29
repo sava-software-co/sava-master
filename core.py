@@ -1,4 +1,4 @@
-"""Lógica de SAVA Master: crear, suspender y cambiar la clave de los clientes (sin interfaz).
+"""Lógica de SAVA Master: crear, suspender, cambiar claves y PIN, y revisar la seguridad (sin interfaz).
 
 Solo toca el registro de negocios del repositorio privado de datos de cada programa, con el formato
 que lee cada app: `negocios/_registro.json` en SAVA Basic y Stock (`core/tenants.py`) y
@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import io
 import itertools
 import json
 import math
@@ -18,8 +19,10 @@ import secrets
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from zoneinfo import ZoneInfo
 
 import requests
+import segno
 
 RUTA_REGISTRO = "negocios/_registro.json"
 RUTA_CATALOGO = "master/catalogo.json"  # enlaces de todo lo vendido: vive en una base privada, nunca en el código
@@ -31,6 +34,13 @@ SESION_MIN = 30  # minutos sin uso antes de pedir otra vez la clave maestra
 _ESPERAS_S = (0.4, 1.2)  # pausas antes de cada reintento de lectura, para no trabar la pantalla
 _PASAJEROS = {429, 500, 502, 503, 504}  # respuestas de GitHub que suelen pasar solas
 _ITERACIONES = 600_000
+PIN_MIN, PIN_MAX = 6, 12  # PIN escrito a mano: mismas reglas que SAVA Fidelización
+ROLES = {"mostrador": "PIN del mostrador", "administracion": "PIN de administración"}
+_CAMPO_PIN = {"mostrador": "staff_pin_hash", "administracion": "admin_pin_hash"}
+_DIGITOS_PIN = {"mostrador": 6, "administracion": 8}
+# Demos de SAVA que, sin PIN propio, abren con los PIN de la app (SHARED_PIN_SLUGS en sava_loyalty/tenants.py).
+DEMOS_COMPARTIDOS = frozenset({"perfumes-demo", "celulares-demo"})
+DIAS_AVISO_TOKEN = 21  # con cuánta anticipación avisar que vence el permiso de GitHub
 _ALFABETO = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 _SLUG = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$")
 _HEX = re.compile(r"^#[0-9A-F]{6}$")
@@ -62,6 +72,9 @@ PROGRAMAS = {
 }
 
 
+BOGOTA = ZoneInfo("America/Bogota")
+
+
 class MasterError(ValueError):
     """Mensaje listo para mostrar en pantalla."""
 
@@ -79,6 +92,15 @@ def hashear(clave: str) -> str:
     sal = secrets.token_bytes(16)
     h = hashlib.pbkdf2_hmac("sha256", clave.encode(), sal, _ITERACIONES)
     return f"pbkdf2${_ITERACIONES}${sal.hex()}${h.hex()}"
+
+
+def nivel_hash(guardado: str) -> str:
+    """Qué tan bien guardado está un PIN o clave: «fuerte», «debil» (pocas vueltas o formato raro) o «sin»."""
+    if not guardado:
+        return "sin"
+    partes = guardado.split("$")
+    valido = len(partes) == 4 and partes[0].startswith("pbkdf2") and partes[1].isdigit() and all(partes[2:])
+    return "fuerte" if valido and int(partes[1]) >= _ITERACIONES else "debil"
 
 
 class Candado:
@@ -103,6 +125,17 @@ class Candado:
             return True
         self._fallos.append(self._reloj())
         return False
+
+
+def leer_vencimiento(texto: str) -> datetime | None:
+    """GitHub manda «2027-03-22 05:00:00 UTC» (o con desfase «-0500»). Vacío: el permiso no vence."""
+    for formato in ("%Y-%m-%d %H:%M:%S UTC", "%Y-%m-%d %H:%M:%S %z"):
+        try:
+            fecha = datetime.strptime(texto, formato)
+        except ValueError:
+            continue
+        return fecha if fecha.tzinfo else fecha.replace(tzinfo=UTC)
+    return None
 
 
 class ArchivoJson:
@@ -131,12 +164,12 @@ class ArchivoJson:
                 r = getattr(self._http, metodo)(url, headers=self._headers, timeout=15, **extra)
             except requests.RequestException as error:
                 if intento + 1 == intentos:
-                    raise MasterError("Sin conexión con GitHub. Intente de nuevo.") from error
+                    raise MasterError("Sin conexión con GitHub. Intenta de nuevo.") from error
             else:
                 if r.status_code not in _PASAJEROS or intento + 1 == intentos:
                     return r
             self._dormir(_ESPERAS_S[intento])
-        raise MasterError("Sin conexión con GitHub. Intente de nuevo.")  # no se llega aquí
+        raise MasterError("Sin conexión con GitHub. Intenta de nuevo.")  # no se llega aquí
 
     _dormir = staticmethod(time.sleep)
 
@@ -146,12 +179,25 @@ class ArchivoJson:
             # Un 404 también sale si el token perdió el permiso: se confirma que el repositorio se ve
             # antes de tratar el archivo como vacío, para no sobrescribir datos.
             if self._pedir("get", self._repo_url).status_code != 200:
-                raise MasterError("No se puede ver el repositorio de datos. Revise el token y su permiso.")
+                raise MasterError("No se puede ver el repositorio de datos. Revisa el token y su permiso.")
             return {}, None
         if r.status_code != 200:
             raise MasterError(f"GitHub respondió {r.status_code} al leer los datos.")
         datos = r.json()
         return json.loads(base64.b64decode(datos["content"]).decode("utf-8")), datos["sha"]
+
+    def revisar_base(self) -> dict:
+        """Privacidad de la base, vencimiento del permiso y últimos cambios del registro."""
+        r = self._pedir("get", self._repo_url)
+        if r.status_code != 200:
+            raise MasterError("No se puede ver el repositorio de datos. Revisa el token y su permiso.")
+        h = self._pedir("get", f"{self._repo_url}/commits",
+                        params={"path": self.ruta, "sha": self._branch, "per_page": 8})
+        cambios = [] if h.status_code != 200 else [
+            {"fecha": c["commit"]["committer"]["date"], "texto": c["commit"]["message"].splitlines()[0]}
+            for c in h.json()]
+        return {"privada": r.json().get("private") is True, "historial": h.status_code == 200, "cambios": cambios,
+                "vence": leer_vencimiento(r.headers.get("github-authentication-token-expiration", ""))}
 
     def actualizar(self, cambio, mensaje: str) -> None:
         for _ in range(3):
@@ -168,7 +214,7 @@ class ArchivoJson:
                 return
             if r.status_code not in (409, 422):
                 raise MasterError(f"GitHub respondió {r.status_code}: no se guardó nada.")
-        raise MasterError("Los datos cambiaron mientras se guardaba. Intente de nuevo.")
+        raise MasterError("Los datos cambiaron mientras se guardaba. Intenta de nuevo.")
 
 
 class Registro(ArchivoJson):
@@ -179,15 +225,16 @@ class Registro(ArchivoJson):
     def negocios(self, datos: dict) -> list[dict]:
         """Los negocios del archivo con los mismos campos en todos los programas, sin claves."""
         return [{"slug": n["slug"], "nombre": n["nombre"], "color": n.get("color", ""),
-                 "perfil": n.get("perfil", ""), "activo": n.get("activo", True)} for n in datos.get("negocios", [])]
+                 "perfil": n.get("perfil", ""), "activo": n.get("activo", True),
+                 "acceso": {"clave": nivel_hash(n.get("clave_hash", ""))}} for n in datos.get("negocios", [])]
 
     def crear(self, nombre: str, slug: str, perfil: str, color: str = "") -> tuple[str, dict[str, str]]:
         nombre = " ".join(nombre.split())
         if not nombre or len(nombre) > 60:
-            raise MasterError("Escriba el nombre del negocio (máximo 60 caracteres).")
+            raise MasterError("Escribe el nombre del negocio (máximo 60 caracteres).")
         slug = (slug or slugify(nombre)).strip().lower()
         if not _SLUG.match(slug) or slug in _RESERVADOS:
-            raise MasterError("Ese enlace no sirve: use minúsculas, números y guiones, sin palabras reservadas.")
+            raise MasterError("Ese enlace no sirve: usa minúsculas, números y guiones, sin palabras reservadas.")
         color = color.strip().upper()
         if color and not _HEX.match(color):
             raise MasterError("El color debe tener la forma #RRGGBB.")
@@ -223,11 +270,25 @@ class Registro(ArchivoJson):
         return {"Clave": clave}
 
 
+def pin_facil(pin: str) -> bool:
+    """Todos iguales o en escalera: 111111, 123456, 987654."""
+    return {int(b) - int(a) for a, b in itertools.pairwise(pin)} in ({0}, {1}, {-1})
+
+
+def validar_pin(pin: str, nombre: str) -> str:
+    pin = pin.strip()
+    if not (pin.isascii() and pin.isdigit() and PIN_MIN <= len(pin) <= PIN_MAX):
+        raise MasterError(f"El {nombre} lleva solo números, de {PIN_MIN} a {PIN_MAX} dígitos.")
+    if pin_facil(pin):
+        raise MasterError(f"El {nombre} es muy fácil de adivinar. Evita 111111 o 123456.")
+    return pin
+
+
 def generar_pin(digitos: int) -> str:
-    """PIN al azar, sin patrones fáciles (111111, 123456, 987654)."""
+    """PIN al azar, sin patrones fáciles."""
     while True:
         pin = "".join(str(secrets.randbelow(10)) for _ in range(digitos))
-        if {int(b) - int(a) for a, b in itertools.pairwise(pin)} not in ({0}, {1}, {-1}):
+        if not pin_facil(pin):
             return pin
 
 
@@ -244,22 +305,35 @@ class RegistroFidelizacion(ArchivoJson):
 
     def negocios(self, datos: dict) -> list[dict]:
         return [{"slug": t["slug"], "nombre": t["name"], "color": "", "perfil": "sellos",
-                 "activo": t.get("active", True)} for t in datos.get("tenants", [])]
+                 "activo": t.get("active", True), "acceso": self._acceso(t)} for t in datos.get("tenants", [])]
 
     @staticmethod
-    def _pines() -> tuple[dict[str, str], dict[str, str]]:
-        mostrador, administracion = generar_pin(6), generar_pin(8)
-        return ({"PIN del mostrador": mostrador, "PIN de administración": administracion},
-                {"staff_pin_hash": hashear_pin(mostrador), "admin_pin_hash": hashear_pin(administracion)})
+    def _acceso(negocio: dict) -> dict[str, str]:
+        """Estado de cada PIN, nunca su contenido."""
+        estados = {rol: nivel_hash(negocio.get(campo, "")) for rol, campo in _CAMPO_PIN.items()}
+        if negocio["slug"] in DEMOS_COMPARTIDOS:
+            return {rol: "compartido" if e == "sin" else e for rol, e in estados.items()}
+        return estados
 
-    def crear(self, nombre: str, slug: str, perfil: str = "", color: str = "") -> tuple[str, dict[str, str]]:
+    @staticmethod
+    def _pines(roles=tuple(ROLES), elegidos: dict[str, str] | None = None) -> tuple[dict[str, str], dict[str, str]]:
+        """PIN de los `roles` pedidos: el escrito por Joseph (validado) o uno al azar."""
+        visibles, hashes = {}, {}
+        for rol in roles:
+            escrito = (elegidos or {}).get(rol, "").strip()
+            pin = validar_pin(escrito, ROLES[rol]) if escrito else generar_pin(_DIGITOS_PIN[rol])
+            visibles[ROLES[rol]], hashes[_CAMPO_PIN[rol]] = pin, hashear_pin(pin)
+        return visibles, hashes
+
+    def crear(self, nombre: str, slug: str, perfil: str = "", color: str = "",
+              elegidos: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
         nombre = " ".join(nombre.split())
         if not 2 <= len(nombre) <= 60:
-            raise MasterError("Escriba el nombre del negocio (2 a 60 caracteres).")
+            raise MasterError("Escribe el nombre del negocio (2 a 60 caracteres).")
         slug = (slug or slugify(nombre)[:32].strip("-")).strip().lower()
         if not _SLUG_FID.match(slug) or slug in _RESERVADOS_FID:
-            raise MasterError("Ese enlace no sirve: use 3 a 32 minúsculas, números o guiones, sin palabras reservadas.")
-        pines, hashes = self._pines()
+            raise MasterError("Ese enlace no sirve: usa 3 a 32 minúsculas, números o guiones, sin palabras reservadas.")
+        pines, hashes = self._pines(elegidos=elegidos)
         nuevo = {"slug": slug, "name": nombre, "data_path": f"data/negocios/{slug}.xlsx", **hashes,
                  "nfc_enabled": True, "active": True, "created_at": datetime.now(UTC).isoformat()}
 
@@ -285,9 +359,23 @@ class RegistroFidelizacion(ArchivoJson):
         self._cambiar(slug, f"negocios: {'activa' if activo else 'pausa'} {slug}", active=activo)
 
     def nueva_clave(self, slug: str) -> dict[str, str]:
-        pines, hashes = self._pines()
-        self._cambiar(slug, f"negocios: nuevos PIN de {slug}", **hashes)
+        return self.cambiar_pin(slug, tuple(ROLES))
+
+    def cambiar_pin(self, slug: str, roles, elegidos: dict[str, str] | None = None) -> dict[str, str]:
+        """Cambia solo los PIN pedidos; el otro sigue igual."""
+        roles = [r for r in ROLES if r in roles]
+        if not roles:
+            raise MasterError("Elige qué PIN quieres cambiar.")
+        pines, hashes = self._pines(roles, elegidos)
+        cuales = "nuevos PIN" if len(roles) == 2 else f"nuevo {ROLES[roles[0]]}"
+        self._cambiar(slug, f"negocios: {cuales} de {slug}", **hashes)
         return pines
+
+    def usar_pin_compartido(self, slug: str) -> None:
+        """Devuelve un demo de SAVA a los PIN de la app. Un cliente nunca: quedaría sin poder entrar."""
+        if slug not in DEMOS_COMPARTIDOS:
+            raise MasterError("Solo los demos de SAVA pueden usar los PIN de la app.")
+        self._cambiar(slug, f"negocios: {slug} usa los PIN de la app", staff_pin_hash="", admin_pin_hash="")
 
 
 def abrir_registro(programa: str, repo: str, token: str, branch: str = "main", session=None):
@@ -303,9 +391,9 @@ class Catalogo(ArchivoJson):
     def agregar(self, nombre: str, categoria: str, url: str, detalle: str = "") -> None:
         nombre, url, detalle = " ".join(nombre.split()), url.strip(), " ".join(detalle.split())
         if not nombre or len(nombre) > 60:
-            raise MasterError("Escriba el nombre (máximo 60 caracteres).")
+            raise MasterError("Escribe el nombre (máximo 60 caracteres).")
         if categoria not in CATEGORIAS:
-            raise MasterError("Elija una categoría de la lista.")
+            raise MasterError("Elige una categoría de la lista.")
         if not url.startswith("https://") or any(c.isspace() for c in url):
             raise MasterError("El enlace debe empezar por https:// y no llevar espacios.")
 
@@ -361,6 +449,105 @@ def leer_todo(registros: dict[str, ArchivoJson], catalogo: Catalogo) -> dict:
                              "etapa": etapas.get(f"{programa}/{n['slug']}", defecto),
                              "url": f"{info['url']}/?n={n['slug']}"})
     return {"clientes": clientes, "enlaces": datos.get("enlaces", []), "errores": errores}
+
+
+class Auditoria(ArchivoJson):
+    """Resultado de la última auditoría de seguridad: lo escribe quien audita, Master solo lo muestra."""
+
+    ruta = "master/auditoria.json"
+
+
+NIVELES = ["riesgo", "atencion", "ok"]  # del más grave al más tranquilo
+
+
+def hallazgo(nivel: str, titulo: str, detalle: str) -> dict:
+    return {"nivel": nivel, "titulo": titulo, "detalle": detalle}
+
+
+def revisar_clientes(clientes: list[dict]) -> list[dict]:
+    """Solo lo que necesita atención en el acceso de cada negocio, con su enlace para corregirlo."""
+    salida = []
+    for c in clientes:
+        estados = c.get("acceso", {})
+        malos = [r for r, e in estados.items() if e == "sin"]
+        flojos = [r for r, e in estados.items() if e == "debil"]
+        cuales = " y el ".join(ROLES.get(r, "la clave") for r in malos or flojos)
+        cuales = cuales if cuales == "la clave" else f"el {cuales}"
+        if malos:
+            salida.append(hallazgo("riesgo", c["nombre"], f"Falta {cuales}: sin eso no se puede entrar.")
+                          | {"cliente": c, "roles": malos})
+        elif flojos:
+            salida.append(hallazgo("atencion", c["nombre"], f"Cambia {cuales}: el cifrado actual es más fuerte.")
+                          | {"cliente": c, "roles": flojos})
+    return sorted(salida, key=lambda h: NIVELES.index(h["nivel"]))
+
+
+def revisar_base(programa: str, info: dict, ahora: datetime) -> list[dict]:
+    """Traduce lo que respondió GitHub sobre una base a revisiones en lenguaje sencillo."""
+    salida = [hallazgo("ok", "Base privada", "Solo SAVA puede abrir los datos.") if info["privada"] else
+              hallazgo("riesgo", "Base pública", "Cualquiera puede ver los datos. Ponla privada en GitHub hoy mismo.")]
+    if not info["historial"]:
+        salida.append(hallazgo("atencion", "Sin historial a la vista", "GitHub no dejó leer los cambios guardados."))
+    elif info["cambios"]:
+        salida.append(hallazgo("ok", "Copias de cada cambio", "Si algo se daña, se puede volver a una versión anterior."))
+    vence = info["vence"]
+    if vence is None:
+        salida.append(hallazgo("atencion", "Permiso sin fecha de vencimiento",
+                               "GitHub no informó cuándo vence. Conviene un permiso que se renueve cada 90 días."))
+    else:
+        dias = (vence - ahora).days
+        cuando = f"{vence.astimezone(BOGOTA):%d/%m/%Y}"
+        if dias <= DIAS_AVISO_TOKEN:
+            salida.append(hallazgo("riesgo" if dias <= 5 else "atencion", "El permiso de GitHub vence pronto",
+                                   f"Vence el {cuando}. Si se vence, {programa} no se puede administrar desde aquí."))
+        else:
+            salida.append(hallazgo("ok", "Permiso de GitHub vigente", f"Vence el {cuando} (faltan {dias} días)."))
+    return salida
+
+
+def auditar(registros: dict[str, ArchivoJson], auditoria: Auditoria, ahora: datetime) -> dict:
+    """Revisión en vivo de cada base y el último informe de auditoría. Un fallo no tumba lo demás."""
+    def una(par):
+        programa, base = par
+        try:
+            info = base.revisar_base()
+        except MasterError as error:
+            return {"programa": programa, "revisiones": [hallazgo("riesgo", "Sin conexión", str(error))], "cambios": []}
+        return {"programa": programa, "revisiones": revisar_base(programa, info, ahora), "cambios": info["cambios"]}
+
+    with ThreadPoolExecutor(max_workers=len(registros) + 1) as grupo:
+        pendiente = grupo.submit(auditoria.leer)
+        bases = list(grupo.map(una, registros.items()))
+    try:
+        informe = limpiar_informe(pendiente.result()[0])
+    except (MasterError, ValueError):
+        informe = {}
+    return {"bases": bases, "informe": informe}
+
+
+def limpiar_informe(datos: dict) -> dict:
+    """Se queda con lo que la pantalla sabe mostrar; un archivo incompleto no la daña."""
+    programas = [{"programa": str(p.get("programa", "")), "resumen": str(p.get("resumen", "")),
+                  "estado": p.get("estado") if p.get("estado") in NIVELES else "atencion",
+                  "pendientes": [str(x) for x in p.get("pendientes") or []]}
+                 for p in datos.get("programas") or [] if isinstance(p, dict)]
+    return {"fecha": str(datos.get("fecha", "")), "programas": programas} if programas else {}
+
+
+def peor(niveles) -> str:
+    return min(niveles, key=NIVELES.index, default="ok")
+
+
+def fecha_corta(iso: str) -> str:
+    """«2026-12-29T23:00:00Z» → «29/12/2026 18:00», hora de Bogotá."""
+    return f"{datetime.fromisoformat(iso).astimezone(BOGOTA):%d/%m/%Y %H:%M}"
+
+
+def qr_png(url: str) -> bytes:
+    """QR del enlace, listo para imprimir."""
+    salida = io.BytesIO()
+    segno.make(url, error="m").save(salida, kind="png", scale=16, border=3, dark="#0D1117", light="#FFFFFF")
+    return salida.getvalue()
 
 
 def estado(cliente: dict) -> str:

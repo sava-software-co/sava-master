@@ -206,3 +206,93 @@ def test_sesion_y_aviso_de_guardado():
     assert not core.sesion_vigente(2000.0, 1000.0)  # reloj hacia atrás: se pide la clave otra vez
     assert core.aviso_guardado("Tienda  quedó activa") == "Cambio guardado · Tienda quedó activa"
     assert core.aviso_guardado() == "Cambio guardado"
+
+
+def verificar(pin, guardado):
+    """Misma comprobación que hace SAVA Fidelización (check_pin_hash en sava_loyalty/tenants.py)."""
+    algoritmo, vueltas, sal, resumen = guardado.split("$")
+    calculado = core.hashlib.pbkdf2_hmac("sha256", pin.encode(), base64.b64decode(sal), int(vueltas))
+    return algoritmo == "pbkdf2_sha256" and calculado == base64.b64decode(resumen)
+
+
+def fidelizacion(gh):
+    return core.RegistroFidelizacion("sava/base", "token-de-prueba", session=gh)
+
+
+def test_cambiar_un_pin_no_toca_el_otro():
+    r = fidelizacion(GitHubFalso())
+    slug, _ = r.crear("Barbería Uno", "", elegidos={"mostrador": "840275", "administracion": "73519046"})
+    antes = r.leer()[0]["tenants"][0]
+    assert verificar("840275", antes["staff_pin_hash"]) and verificar("73519046", antes["admin_pin_hash"])
+    assert r.cambiar_pin(slug, ["mostrador"], {"mostrador": " 905172 "}) == {"PIN del mostrador": "905172"}
+    despues = r.leer()[0]["tenants"][0]
+    assert verificar("905172", despues["staff_pin_hash"]) and not verificar("840275", despues["staff_pin_hash"])
+    assert {k: v for k, v in despues.items() if k != "staff_pin_hash"} == {
+        k: v for k, v in antes.items() if k != "staff_pin_hash"}
+    with pytest.raises(core.MasterError):
+        r.cambiar_pin(slug, [])
+
+
+@pytest.mark.parametrize("pin", ["12345", "1234567890123", "12a456", "111111", "123456", "987654", "٤٥٦٧٨٩"])
+def test_pin_malo_no_se_guarda(pin):
+    gh = GitHubFalso()
+    r = fidelizacion(gh)
+    r.crear("Barbería Uno", "")
+    antes = gh.sha
+    with pytest.raises(core.MasterError):
+        r.cambiar_pin("barberia-uno", ["mostrador"], {"mostrador": pin})
+    assert gh.sha == antes
+
+
+def test_solo_los_demos_vuelven_al_pin_de_la_app():
+    r = fidelizacion(GitHubFalso())
+    for nombre, slug in [("Perfumes", "perfumes-demo"), ("Barbería Uno", "")]:
+        r.crear(nombre, slug)
+    r.usar_pin_compartido("perfumes-demo")
+    demo, cliente = r.negocios(r.leer()[0])
+    assert set(demo["acceso"].values()) == {"compartido"} and set(cliente["acceso"].values()) == {"fuerte"}
+    with pytest.raises(core.MasterError):
+        r.usar_pin_compartido("barberia-uno")
+
+
+def test_nivel_y_revision_de_accesos():
+    assert core.nivel_hash("") == "sin" and core.nivel_hash("texto-plano") == "debil"
+    assert core.nivel_hash("pbkdf2$1000$aa$bb") == "debil" and core.nivel_hash(core.hashear("x")) == "fuerte"
+    base = {"programa": "SAVA Fidelización"}
+    r = core.revisar_clientes([
+        base | {"nombre": "A", "acceso": {"mostrador": "debil", "administracion": "fuerte"}},
+        base | {"nombre": "B", "acceso": {"mostrador": "sin", "administracion": "sin"}},
+        base | {"nombre": "C", "acceso": {"mostrador": "compartido", "administracion": "compartido"}}])
+    assert [(h["titulo"], h["nivel"]) for h in r] == [("B", "riesgo"), ("A", "atencion")]
+
+
+def test_revisar_base_avisa_publica_y_permiso_por_vencer():
+    ahora = core.datetime(2026, 12, 29, tzinfo=core.UTC)
+    info = {"privada": False, "historial": True, "cambios": [], "vence": core.leer_vencimiento("2027-01-10 05:00:00 UTC")}
+    assert [h["nivel"] for h in core.revisar_base("SAVA Basic", info, ahora)] == ["riesgo", "atencion"]
+    bien = info | {"privada": True, "vence": core.leer_vencimiento("2027-03-22 00:00:00 -0500")}
+    assert core.peor(h["nivel"] for h in core.revisar_base("SAVA Basic", bien, ahora)) == "ok"
+    assert core.leer_vencimiento("") is None
+
+
+def test_auditar_sigue_si_una_base_falla_y_limpia_el_informe():
+    class Base:
+        def __init__(self, falla):
+            self.falla = falla
+
+        def revisar_base(self):
+            if self.falla:
+                raise core.MasterError("sin permiso")
+            return {"privada": True, "historial": True, "cambios": [], "vence": None}
+
+    class Informe:
+        def leer(self):
+            return {"fecha": "2026-12-29", "programas": [{"programa": "SAVA Stock", "estado": "raro"}, "basura"]}, "1"
+
+    d = core.auditar({"SAVA Basic": Base(False), "SAVA Stock": Base(True)}, Informe(), core.datetime.now(core.UTC))
+    assert d["bases"][1]["revisiones"][0]["titulo"] == "Sin conexión"
+    assert [p["estado"] for p in d["informe"]["programas"]] == ["atencion"]
+
+
+def test_qr_es_una_imagen():
+    assert core.qr_png("https://ejemplo.test/?n=uno").startswith(b"\x89PNG")

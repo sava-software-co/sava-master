@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import core
@@ -10,16 +11,21 @@ import core
 CLAVE = "clave-de-prueba-larga"
 DATOS = {
     "clientes": [
-        {"slug": "tienda-demo", "nombre": "Tienda Demo", "color": "#1D4ED8", "perfil": "general", "activo": True,
+        {"slug": "tienda-demo", "nombre": "Tienda Demo", "color": "#1D4ED8", "perfil": "general", "activo": True, "acceso": {"clave": "fuerte"},
          "programa": "SAVA Basic", "tipo": "Tienda general", "etapa": "prospecto",
          "url": "https://sava-basic.streamlit.app/?n=tienda-demo"},
-        {"slug": "la-esquina", "nombre": "La Esquina", "color": "", "perfil": "general", "activo": False,
+        {"slug": "la-esquina", "nombre": "La Esquina", "color": "", "perfil": "general", "activo": False, "acceso": {"clave": "fuerte"},
          "programa": "SAVA Basic", "tipo": "Tienda general", "etapa": "cliente",
          "url": "https://sava-basic.streamlit.app/?n=la-esquina"},
     ],
     "enlaces": [{"nombre": "Página de pagos", "categoria": "SAVA", "url": "https://example.com/pagar", "detalle": "Bre-B"}],
     "errores": [],
 }
+
+
+@pytest.fixture(autouse=True)
+def sin_cache():
+    st.cache_data.clear()  # las lecturas se guardan 5 minutos y pasarían de una prueba a otra
 
 
 @pytest.fixture
@@ -32,6 +38,27 @@ def app(monkeypatch):
 
 def html(at) -> str:
     return " ".join(str(getattr(e, "proto", "")) for e in at.get("html"))
+
+
+FID = {"slug": "barberia-uno", "nombre": "Barbería Uno", "color": "", "perfil": "sellos", "activo": True,
+       "acceso": {"mostrador": "fuerte", "administracion": "sin"}, "programa": "SAVA Fidelización",
+       "tipo": "Tarjeta de sellos", "etapa": "cliente", "url": "https://sava-fidelizacion.streamlit.app/?n=barberia-uno"}
+
+
+def directo(monkeypatch, llamada: str):
+    """Dibuja una sola pantalla o ventana: AppTest solo cambia de página entre archivos."""
+    import sys
+
+    monkeypatch.delitem(sys.modules, "app", raising=False)
+    raiz = str(Path(__file__).parent.parent)
+    at = AppTest.from_string(f"import sys\nsys.path.insert(0, {raiz!r})\nimport app\n{llamada}\n", default_timeout=30)
+    at.secrets.update({"MASTER_PASSWORD": CLAVE, "GITHUB_TOKEN": "token-de-prueba", "REPO_BASIC": "sava/base",
+                       "REPO_FIDELIZACION": "sava/fid", "GITHUB_TOKEN_FIDELIZACION": "token-de-prueba"})
+    return at.run()
+
+
+def ficha(monkeypatch, cliente: dict):
+    return directo(monkeypatch, f"app.ventana_negocio({cliente!r})")
 
 
 def entrar(at):
@@ -55,19 +82,23 @@ def test_pantallas_abren_sin_errores(app):
     at = entrar(app)
     assert "Base conectada" in html(at)
     assert "Software + IA" not in html(at) and "bajo control" not in html(at)
-    next(b for b in at.button if b.label == "Crear programa").click().run()
-    assert not at.exception
-    assert "Elige el programa" in html(at)
+    assert "Para un prospecto o un cliente, en tres pasos." in html(at)
 
 
-def test_suspender_avisa_cambio_guardado(app, monkeypatch):
+def test_crear_abre_sin_errores(monkeypatch):
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS)
+    at = directo(monkeypatch, "app.crear()")
+    assert not at.exception and "Elige el programa" in html(at)
+
+
+def test_reactivar_avisa_cambio_guardado(monkeypatch):
     hechos = []
     monkeypatch.setattr(core.Registro, "activar", lambda self, slug, activo: hechos.append((slug, activo)))
-    at = entrar(app)
-    reactivar = next(b for b in at.button if b.label == "Reactivar")
-    reactivar.click().run()
+    at = ficha(monkeypatch, DATOS["clientes"][1])
+    at.segmented_control[0].set_value("Estado").run()
+    next(b for b in at.button if b.label == "Reactivar programa").click().run()
     assert hechos == [("la-esquina", True)]
-    assert any("Cambio guardado" in t.value for t in at.toast)
+    assert not at.exception and at.session_state["aviso"].startswith("Cambio guardado")
 
 
 def test_sesion_vence_sin_uso(app, monkeypatch):
@@ -90,6 +121,48 @@ def test_clientes_y_productos_abren(monkeypatch):
     at.run()  # sin sesión abre la entrada; las dos pantallas se dibujan debajo
     assert not at.exception
     texto = html(at)
-    assert "Clientes y prospectos" in texto and "Productos en línea" in texto and "Página de pagos" in texto
-    assert [b.label for b in at.button].count("Gestionar") == 0  # «Gestionar» es un menú, no un botón
+    assert "Clientes y prospectos" in texto and "Enlaces de SAVA" in texto and "Página de pagos" in texto
+    assert [b.label for b in at.button].count("Administrar") == 2
     assert any(b.label == "Agregar" for b in at.button)
+
+
+def test_pin_se_cambia_y_se_muestra_una_vez(monkeypatch):
+    pedidos = []
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS | {"clientes": [FID]})
+    monkeypatch.setattr(core.RegistroFidelizacion, "cambiar_pin", lambda self, slug, roles, elegidos: pedidos.append(
+        (slug, list(roles), elegidos)) or {"PIN del mostrador": "840275"})
+    at = directo(monkeypatch, "app.pantalla_pin()")
+    assert not at.exception
+    next(b for b in at.button if b.label == "Cambiar PIN del mostrador").click().run()
+    assert pedidos == [("barberia-uno", ["mostrador"], {})]
+    assert any("PIN del mostrador: 840275" in c.value for c in at.code)
+    next(b for b in at.button if b.label == "Ya lo copié").click().run()
+    assert not at.exception and not at.code
+
+
+def test_pin_escrito_malo_no_guarda(monkeypatch):
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS | {"clientes": [FID]})
+    monkeypatch.setattr(core.RegistroFidelizacion, "_cambiar", lambda *_a, **_k: pytest.fail("no debía guardar"))
+    at = directo(monkeypatch, "app.pantalla_pin()")
+    next(s for s in at.segmented_control if s.label == "¿Cómo lo quieres?").set_value("propio").run()
+    boton = "Cambiar PIN del mostrador"
+    assert next(b for b in at.button if b.label == boton).disabled
+    next(t for t in at.text_input if t.label == "PIN del mostrador").input("123456").run()
+    next(b for b in at.button if b.label == boton).click().run()
+    assert any("fácil de adivinar" in e.value for e in at.error)
+
+
+def test_seguridad_muestra_lo_pendiente(monkeypatch):
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS | {"clientes": [FID]})
+    monkeypatch.setattr(core, "auditar", lambda *_a: {"bases": [{"programa": "SAVA Basic", "revisiones": [
+        core.hallazgo("ok", "Base privada", "bien")], "cambios": [
+            {"fecha": "2026-12-29T23:00:00Z", "texto": "negocios: alta de x"}]}], "informe": {}})
+    at = directo(monkeypatch, "app.pantalla_seguridad()")
+    texto = html(at)
+    assert not at.exception
+    assert "Hay algo urgente" in texto and "Falta el PIN de administraci" in texto and "29/12/2026 18:00" in texto
+
+
+def test_sin_fidelizacion_dice_que_falta(app):
+    at = entrar(app)
+    assert any("REPO_FIDELIZACION" in i.value and "GITHUB_TOKEN_FIDELIZACION" in i.value for i in at.info)
