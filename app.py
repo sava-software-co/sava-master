@@ -75,6 +75,11 @@ def _auditar() -> dict:
     return core.auditar({p: registro(p) for p in programas()}, informe, datetime.now(UTC))
 
 
+@st.cache_data(ttl="1h", show_spinner=False)
+def _datos_pago() -> dict[str, dict]:
+    return core.leer_datos_pago(_conexion("datos_pago"))
+
+
 def olvidar_lecturas() -> None:
     _leer.clear()
     _auditar.clear()
@@ -196,24 +201,55 @@ def panel_acceso(c: dict) -> None:
 
 
 @st.dialog("Administrar negocio", icon=":material/storefront:", width="medium")
-def ventana_negocio(c: dict) -> None:
+def ventana_negocio(negocio: dict) -> None:
+    piezas = {p["url"]: p for p in negocio["piezas"]}
+    elegida = next(iter(piezas))
+    ui.negocio(negocio)
+    if len(piezas) > 1:
+        elegida = st.pills("Qué quieres ver", list(piezas), default=elegida, required=True,
+                           format_func=lambda u: core.nombre_pieza(piezas[u], negocio), key=f"pieza-{negocio['clave']}")
+    pieza = piezas[elegida]
+    if "programa" in pieza:
+        panel_programa(pieza)
+    else:
+        panel_enlace(pieza)
+
+
+def panel_qr(url: str, archivo: str, boton: str, admin: str = "") -> None:
+    st.code(url, language=None, wrap_lines=True)
+    qr = core.qr_png(url)
+    a, b = st.columns([1, 1.4], vertical_alignment="center")
+    a.image(qr, width="stretch")
+    with b:
+        st.caption("El mismo enlace sirve para el chip NFC y para imprimir el QR.")
+        st.link_button(boton, url, icon=":material/open_in_new:", type="primary", width="stretch")
+        if admin:
+            st.link_button("Abrir Administración", url + admin, icon=":material/tune:", width="stretch")
+        st.download_button("Descargar QR", qr, f"qr-{archivo}.png", "image/png", icon=":material/download:",
+                           width="stretch", on_click="ignore", key=f"qr-{archivo}")
+
+
+def panel_enlace(e: dict) -> None:
+    """Páginas de pago y programas a la medida: no tienen PIN en Master, solo enlace, QR y datos de cobro."""
+    if e.get("detalle"):
+        st.caption(e["detalle"])
+    panel_qr(e["url"], core.slugify(e["nombre"]), "Abrir página" if e["categoria"] == "Páginas de pago" else "Abrir programa")
+    if pago := _datos_pago().get(e["url"]):
+        filas = [("Llave", pago["llave"]), ("Titular", pago["titular"])]
+        if pago.get("nequi"):
+            filas.append(("Nequi", pago["nequi"]))
+        ui.datos(filas)
+        st.caption("Es la llave oficial que vigilan los robots. Por seguridad no se cambia desde aquí.")
+
+
+def panel_programa(c: dict) -> None:
     clave = id_de(c)
-    ui.ficha(c, core.estado(c))
+    st.caption(f"{c['programa']} · {c['tipo']} · {core.estado(c)}")
     acceso = "PIN" if c["programa"] == "SAVA Fidelización" else "Clave"
     vista = st.segmented_control("Sección", ["Enlace y QR", acceso, "Estado"], default="Enlace y QR", required=True,
                                  label_visibility="collapsed", width="stretch", key=f"vista-{clave}")
     if vista == "Enlace y QR":
-        st.code(c["url"], language=None, wrap_lines=True)
-        qr = core.qr_png(c["url"])
-        a, b = st.columns([1, 1.4], vertical_alignment="center")
-        a.image(qr, width="stretch")
-        with b:
-            st.caption("El mismo enlace sirve para el chip NFC y para imprimir el QR.")
-            st.link_button("Abrir programa", c["url"], icon=":material/open_in_new:", type="primary", width="stretch")
-            if admin := core.PROGRAMAS[c["programa"]].get("admin"):
-                st.link_button("Abrir Administración", c["url"] + admin, icon=":material/tune:", width="stretch")
-            st.download_button("Descargar QR", qr, f"qr-{c['slug']}.png", "image/png", icon=":material/download:",
-                               width="stretch", on_click="ignore", key=f"qr-{clave}")
+        panel_qr(c["url"], c["slug"], "Abrir programa", core.PROGRAMAS[c["programa"]].get("admin", ""))
     elif vista == "Estado":
         otra = "cliente" if c["etapa"] == "prospecto" else "prospecto"
         if st.button(f"Pasar a {otra}", key=f"e-{clave}", icon=":material/swap_horiz:", width="stretch"):
@@ -260,15 +296,18 @@ def ventana_respaldo() -> None:
 
 
 @st.dialog("Agregar enlace", icon=":material/add_link:")
-def ventana_agregar() -> None:
+def ventana_agregar(negocios: list[str]) -> None:
     with st.form("enlace", border=False):
         nombre = st.text_input("Nombre", max_chars=60)
         tipo = st.selectbox("Categoría", core.CATEGORIAS, index=1)
         url = st.text_input("Enlace", placeholder="https://…")
         detalle = st.text_input("Para quién o qué hace")
+        negocio = st.selectbox("Cliente", negocios, index=None, accept_new_options=True,
+                               placeholder="Elige uno o escribe uno nuevo",
+                               help="Solo para programas de clientes y páginas de pago: junta todo lo del mismo negocio.")
         enviado = st.form_submit_button("Guardar enlace", type="primary", width="stretch")
     if enviado:
-        guardar(lambda: catalogo().agregar(nombre, tipo, url, detalle), f"{nombre.strip() or 'enlace'} agregado")
+        guardar(lambda: catalogo().agregar(nombre, tipo, url, detalle, negocio or ""), f"{nombre.strip() or 'enlace'} agregado")
 
 
 @st.dialog("Quitar enlace", icon=":material/link_off:")
@@ -311,7 +350,7 @@ def inicio() -> None:
         for i, (pagina, titulo, detalle) in enumerate([
                 (P_CREAR, "Crear un programa", "Para un prospecto o un cliente, en tres pasos."),
                 (P_PIN, "Cambiar un PIN o clave", "Fidelización, Basic y Stock, desde aquí."),
-                (P_CLIENTES, "Administrar un negocio", "Enlace, QR, suspender o reactivar."),
+                (P_CLIENTES, "Administrar un negocio", "Todo lo vendido: programas y páginas de pago."),
                 (P_SEGURIDAD, "Revisar la seguridad", "Bases, permisos y últimos cambios.")]):
             with st.container(key=f"tarea_{i}"):
                 st.page_link(pagina, label=titulo, width="stretch")
@@ -331,10 +370,11 @@ def inicio() -> None:
     with st.container(key="panel_resumen"):
         ui.cabeza("Resumen", "Todo lo que SAVA tiene en línea hoy.")
         en = [e["categoria"] for e in todos]
-        ui.cifras([("Programas de clientes", en.count("Programas de clientes")),
+        negocios = core.agrupar(clientes, datos["enlaces"])
+        ui.cifras([("Clientes", sum(n["estado"] == "Cliente" for n in negocios)),
+                   ("Programas de clientes", en.count("Programas de clientes")),
                    ("Páginas de pago", en.count("Páginas de pago")),
-                   ("Prospectos con demo", sum(core.estado(c) == "Prospecto" for c in clientes)),
-                   ("Suspendidos", sum(not c["activo"] for c in clientes))])
+                   ("Prospectos y demos", sum(n["estado"] == "Prospecto" for n in negocios))])
     accesos = [e for e in todos if e["categoria"] == "SAVA"]
     with st.container(key="panel_accesos"):
         ui.cabeza("Accesos de SAVA", "Toca una tarjeta para abrirla.", len(accesos))
@@ -438,34 +478,33 @@ def crear() -> None:
         st.warning("Configura `REPO_BASIC` o `REPO_STOCK` en Secrets.")
 
 
-def tarjeta(c: dict) -> None:
-    clave = id_de(c)
-    with st.container(key=f"card_{clave}"):
-        ui.ficha(c, core.estado(c))
-        fila = st.container(horizontal=True, wrap=False)
-        fila.link_button("Abrir", c["url"], icon=":material/open_in_new:", width="stretch")
-        if fila.button("Administrar", key=f"adm-{clave}", icon=":material/tune:", type="primary", width="stretch"):
+def tarjeta(n: dict) -> None:
+    with st.container(key=f"card_{n['clave']}"):
+        ui.negocio(n)
+        ui.piezas([(core.nombre_pieza(p, n), p["url"], "programa" in p and not p["activo"]) for p in n["piezas"]])
+        if st.button("Administrar", key=f"adm-{n['clave']}", icon=":material/tune:", type="primary", width="stretch"):
             st.session_state.pop("entregar", None)
-            ventana_negocio(c)
+            ventana_negocio(n)
 
 
-def rejilla(clientes: list[dict]) -> None:
-    for i in range(0, len(clientes), 3):
-        for columna, c in zip(st.columns(3), clientes[i:i + 3], strict=False):
+def rejilla(negocios: list[dict]) -> None:
+    for i in range(0, len(negocios), 3):
+        for columna, n in zip(st.columns(3), negocios[i:i + 3], strict=False):
             with columna:
-                tarjeta(c)
+                tarjeta(n)
 
 
 @st.fragment
-def lista_clientes(clientes: list[dict]) -> None:
+def lista_clientes(negocios: list[dict]) -> None:
     """Buscar y filtrar solo redibuja esta parte."""
-    grupos = {"Todos": clientes} | {n: [c for c in clientes if core.estado(c) == e] for n, e in
-                                    [("Clientes", "Cliente"), ("Prospectos", "Prospecto"), ("Suspendidos", "Suspendido")]}
+    grupos = {"Clientes": [n for n in negocios if n["estado"] == "Cliente"],
+              "Prospectos y demos": [n for n in negocios if n["estado"] == "Prospecto"],
+              "Suspendidos": [n for n in negocios if n["suspendido"]], "Todos": negocios}
     with st.container(key="panel_filtros"):
         a, b = st.columns([1, 1.4], vertical_alignment="center")
         texto = a.text_input("Buscar", placeholder="Buscar negocio", icon=":material/search:", live=True,
                              label_visibility="collapsed")
-        filtro = b.pills("Estado", list(grupos), default="Todos", required=True, label_visibility="collapsed",
+        filtro = b.pills("Estado", list(grupos), default="Clientes" if grupos["Clientes"] else "Todos", required=True, label_visibility="collapsed",
                          format_func=lambda g: f"{g} {len(grupos[g])}")
     visibles = core.buscar(grupos[filtro], texto)
     ui.seccion(filtro, len(visibles))
@@ -476,15 +515,16 @@ def lista_clientes(clientes: list[dict]) -> None:
 
 
 def pantalla_clientes() -> None:
-    clientes = sorted(cargar()["clientes"], key=lambda c: c["nombre"].lower())
-    ui.hero("Clientes y prospectos", "Toca Administrar para ver el enlace, el QR, el PIN o la clave, y suspender o reactivar.")
-    if not clientes:
+    datos = cargar()
+    negocios = core.agrupar(datos["clientes"], datos["enlaces"])
+    ui.hero("Clientes", "Todo lo vendido a cada negocio: programas y páginas de pago. Toca uno para abrirlo o Administrar.")
+    if not negocios:
         with st.container(key="panel_vacio"):
             ui.cabeza("Aún no has creado programas", "Crea el primero para un prospecto y aparecerá aquí con su enlace.")
             if st.button("Crear programa", icon=":material/add:", type="primary"):
                 st.switch_page(P_CREAR)
         return
-    lista_clientes(clientes)
+    lista_clientes(negocios)
 
 
 @st.fragment
@@ -573,7 +613,7 @@ def pantalla_seguridad() -> None:
 
 
 @st.fragment
-def lista_productos(todos: list[dict], enlaces: list[dict]) -> None:
+def lista_productos(todos: list[dict], enlaces: list[dict], negocios: list[str]) -> None:
     with st.container(key="panel_buscar"):
         a, b, c, d = st.columns([1.4, 2, .8, .8], vertical_alignment="center")
         texto = a.text_input("Buscar", placeholder="Buscar producto o negocio", icon=":material/search:", live=True,
@@ -581,7 +621,7 @@ def lista_productos(todos: list[dict], enlaces: list[dict]) -> None:
         categoria = b.pills("Categoría", ["Todos", *core.CATEGORIAS], default="Todos", required=True,
                             label_visibility="collapsed")
         if c.button("Agregar", icon=":material/add_link:", type="primary", width="stretch"):
-            ventana_agregar()
+            ventana_agregar(negocios)
         if d.button("Quitar", icon=":material/link_off:", width="stretch", disabled=not enlaces):
             ventana_quitar(enlaces)
     visibles = core.buscar(todos, texto)
@@ -601,7 +641,8 @@ def lista_productos(todos: list[dict], enlaces: list[dict]) -> None:
 def pantalla_productos() -> None:
     datos = cargar()
     ui.hero("Enlaces de SAVA", "Todo lo que SAVA tiene publicado. Toca una tarjeta para abrirla.")
-    lista_productos(core.productos(datos["clientes"], datos["enlaces"]), datos["enlaces"])
+    lista_productos(core.productos(datos["clientes"], datos["enlaces"]), datos["enlaces"],
+                    [n["nombre"] for n in core.agrupar(datos["clientes"], datos["enlaces"])])
 
 
 def salir() -> None:

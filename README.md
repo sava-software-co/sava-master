@@ -19,7 +19,9 @@ las bases privadas.
 ## Pantallas
 - **Inicio:** las cuatro tareas de siempre y lo que está por atender.
 - **Crear:** tres pasos con vista previa. En Fidelización los PIN salen solos o los escribe SAVA.
-- **Clientes:** «Administrar» abre la ficha: enlace y QR, PIN o clave, suspender, prospecto o cliente.
+- **Clientes:** una tarjeta por negocio con todo lo que se le vendió (programas y páginas de pago). «Administrar» abre
+  enlace y QR, PIN o clave, suspender, prospecto o cliente y, en las páginas de pago, la llave oficial (solo lectura).
+  Se juntan por nombre o por el campo `negocio` de `master/catalogo.json`.
 - **PIN y claves:** cambia el PIN del mostrador, el de administración o los dos, y la clave de Basic y Stock.
 - **Seguridad:** revisión en vivo de cada base (privada, permiso, últimos cambios) y del cifrado de cada acceso.
   Si existe `master/auditoria.json` en la base privada, muestra también el último informe de auditoría.

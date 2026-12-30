@@ -330,3 +330,46 @@ def test_respaldo_incompleto_no_se_entrega(malo):
     with pytest.raises(core.MasterError, match="No se hizo el respaldo. SAVA Stock"):
         core.respaldar({"SAVA Basic": core.Registro("sava/a", "t", session=GitHubZip(un_zip())),
                         "SAVA Stock": core.Registro("sava/b", "t", session=malo)})
+
+
+def test_agrupar_junta_todo_lo_vendido_a_cada_negocio():
+    base = {"slug": "uno", "nombre": "Tienda Uno", "color": "#0F766E", "programa": "SAVA Basic", "tipo": "Tienda general"}
+    clientes = [base | {"url": "https://a.test/?n=uno", "activo": False, "etapa": "cliente"},
+                base | {"slug": "x-demo", "nombre": "X Demo", "url": "https://a.test/?n=x-demo", "activo": True, "etapa": "prospecto"}]
+    pago = {"categoria": "Páginas de pago", "detalle": "Celulares"}
+    enlaces = [pago | {"nombre": "TIENDA ÚNO", "url": "https://p.test/uno"},
+               pago | {"nombre": "Dos Norte", "url": "https://p.test/norte", "negocio": "Dos"},
+               pago | {"nombre": "Dos Sur", "url": "https://p.test/sur", "negocio": "Dos"},
+               {"nombre": "Web", "categoria": "SAVA", "url": "https://web.test"},
+               pago | {"nombre": "Malo", "url": "javascript:alert(1)"}]
+    grupos = {g["nombre"]: g for g in core.agrupar(clientes, enlaces)}
+    assert list(grupos) == ["Dos", "Tienda Uno", "X Demo"]
+    uno, dos = grupos["Tienda Uno"], grupos["Dos"]
+    assert len(uno["piezas"]) == 2 and uno["estado"] == "Cliente" and uno["suspendido"]
+    assert grupos["X Demo"]["estado"] == "Prospecto"
+    assert [core.nombre_pieza(p, uno) for p in uno["piezas"]] == ["Basic", "Página de pago"]
+    assert [core.nombre_pieza(p, dos) for p in dos["piezas"]] == ["Página de pago: Dos Norte", "Página de pago: Dos Sur"]
+    assert [g["nombre"] for g in core.buscar(list(grupos.values()), "celulares norte")] == ["Dos"]
+
+
+def test_agregar_guarda_el_cliente_solo_si_es_vendido():
+    c = core.Catalogo("sava/base", "token-de-prueba", session=GitHubFalso())
+    c.agregar("Dos Sur", "Páginas de pago", "https://p.test/sur", "", " Dos ")
+    c.agregar("Web", "SAVA", "https://web.test", "", "Dos")
+    assert [e.get("negocio") for e in c.leer()[0]["enlaces"]] == ["Dos", None]
+    with pytest.raises(core.MasterError):
+        c.agregar("Tres", "Páginas de pago", "https://p.test/tres", "", "x" * 61)
+
+
+def test_datos_de_pago_si_fallan_no_rompen_nada():
+    pagina = {"url": "https://p.test/uno", "llave": "@uno123", "titular": "Persona de Prueba"}
+
+    class Sesion:
+        def __init__(self, respuesta):
+            self.respuesta = respuesta
+
+        def get(self, *_a, **_k):
+            return self.respuesta
+
+    assert core.leer_datos_pago(Sesion(Resp(200, {"paginas": [pagina]}))) == {"https://p.test/uno": pagina}
+    assert core.leer_datos_pago(Sesion(Resp(404))) == {} and core.leer_datos_pago(Sesion(Resp(200, {}))) == {}

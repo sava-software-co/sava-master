@@ -60,7 +60,8 @@ def directo(monkeypatch, llamada: str):
 
 
 def ficha(monkeypatch, cliente: dict):
-    return directo(monkeypatch, f"app.ventana_negocio({cliente!r})")
+    negocio = core.agrupar([cliente], [])[0]
+    return directo(monkeypatch, f"app.ventana_negocio({negocio!r})")
 
 
 def entrar(at):
@@ -123,9 +124,32 @@ def test_clientes_y_productos_abren(monkeypatch):
     at.run()  # sin sesión abre la entrada; las dos pantallas se dibujan debajo
     assert not at.exception
     texto = html(at)
-    assert "Clientes y prospectos" in texto and "Enlaces de SAVA" in texto and "Página de pagos" in texto
+    assert "Todo lo vendido a cada negocio" in texto and "Enlaces de SAVA" in texto and "Página de pagos" in texto
     assert [b.label for b in at.button].count("Administrar") == 2
     assert any(b.label == "Agregar" for b in at.button)
+
+
+PAGO = {"nombre": "Barbería Uno", "categoria": "Páginas de pago", "url": "https://example.com/pagar-uno", "detalle": "Buga"}
+
+
+def test_clientes_muestra_tambien_las_paginas_de_pago(monkeypatch):
+    otra = PAGO | {"nombre": "Zapatería Dos", "url": "https://example.com/pagar-dos"}
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: {"clientes": [FID], "enlaces": [PAGO, otra], "errores": []})
+    at = directo(monkeypatch, "app.pantalla_clientes()")
+    texto = html(at)
+    assert not at.exception
+    assert [b.label for b in at.button].count("Administrar") == 2  # la barbería sale una vez, con sus dos productos
+    assert "https://example.com/pagar-uno" in texto and "https://example.com/pagar-dos" in texto
+
+
+def test_ficha_de_pagina_de_pago_muestra_la_llave_oficial(monkeypatch):
+    monkeypatch.setattr(core, "leer_datos_pago", lambda *_a: {PAGO["url"]: {"llave": "@uno123", "titular": "Persona de Prueba"}})
+    negocio = core.agrupar([FID], [PAGO])[0]
+    at = directo(monkeypatch, f"app.ventana_negocio({negocio!r})")
+    assert not at.exception and "@uno123" not in html(at)
+    at.pills[0].set_value(PAGO["url"]).run()
+    assert not at.exception and "@uno123" in html(at)
+    assert any(PAGO["url"] in c.value for c in at.code)
 
 
 def test_pin_se_cambia_y_se_muestra_una_vez(monkeypatch):

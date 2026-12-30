@@ -28,7 +28,10 @@ import segno
 RUTA_REGISTRO = "negocios/_registro.json"
 RUTA_CATALOGO = "master/catalogo.json"  # enlaces de todo lo vendido: vive en una base privada, nunca en el código
 CATEGORIAS = ["SAVA", "Programas de clientes", "Páginas de pago", "Demos", "Código"]
+VENDIDO = ("Programas de clientes", "Páginas de pago")  # categorías que pertenecen a un cliente
 ETAPAS = ["cliente", "prospecto"]
+# Lista oficial de llaves que vigilan los robots. Aquí solo se lee: Master no puede cambiar una llave.
+URL_DATOS_PAGO = "https://raw.githubusercontent.com/GIUSEPPESAN21/sava-web/main/tools/datos_oficiales.json"
 MAX_RECOMENDADO = 3  # negocios por repositorio de datos (límite de consultas a GitHub)
 CLAVE_MIN = 10  # mínimo de la clave maestra
 SESION_MIN = 30  # minutos sin uso antes de pedir otra vez la clave maestra
@@ -406,8 +409,12 @@ class Catalogo(ArchivoJson):
 
     ruta = RUTA_CATALOGO
 
-    def agregar(self, nombre: str, categoria: str, url: str, detalle: str = "") -> None:
+    def agregar(self, nombre: str, categoria: str, url: str, detalle: str = "", negocio: str = "") -> None:
+        """`negocio` junta en una sola tarjeta lo que se le vendió al mismo cliente; vacío = el nombre."""
         nombre, url, detalle = " ".join(nombre.split()), url.strip(), " ".join(detalle.split())
+        negocio = " ".join(negocio.split())
+        if len(negocio) > 60:
+            raise MasterError("El nombre del cliente admite máximo 60 caracteres.")
         if not nombre or len(nombre) > 60:
             raise MasterError("Escribe el nombre (máximo 60 caracteres).")
         if categoria not in CATEGORIAS:
@@ -419,7 +426,10 @@ class Catalogo(ArchivoJson):
             enlaces = datos.setdefault("enlaces", [])
             if any(e["url"] == url for e in enlaces):
                 raise MasterError("Ese enlace ya está guardado.")
-            enlaces.append({"nombre": nombre, "categoria": categoria, "url": url, "detalle": detalle})
+            nuevo = {"nombre": nombre, "categoria": categoria, "url": url, "detalle": detalle}
+            if negocio and categoria in VENDIDO:
+                nuevo["negocio"] = negocio
+            enlaces.append(nuevo)
 
         self.actualizar(cambio, "Agrega un enlace")
 
@@ -588,6 +598,48 @@ def estado(cliente: dict) -> str:
     if not cliente["activo"]:
         return "Suspendido"
     return "Prospecto" if cliente["etapa"] == "prospecto" else "Cliente"
+
+
+def agrupar(clientes: list[dict], enlaces: list[dict]) -> list[dict]:
+    """Un negocio por tarjeta, con todo lo que se le vendió: programas creados aquí, apps propias y páginas de pago."""
+    grupos: dict[str, dict] = {}
+    propios = {c["url"] for c in clientes}
+    vendidos = [e for e in enlaces if e["categoria"] in VENDIDO and e["url"] not in propios
+                and e["url"].startswith("https://")]
+    for pieza in [*clientes, *vendidos]:
+        nombre = pieza.get("negocio") or pieza["nombre"]
+        grupo = grupos.setdefault(slugify(nombre), {"nombre": nombre, "color": "", "piezas": []})
+        grupo["color"] = grupo["color"] or pieza.get("color", "")
+        grupo["piezas"].append(pieza)
+    for clave, grupo in grupos.items():
+        piezas = grupo["piezas"]
+        estados = {estado(p) if "programa" in p else "Cliente" for p in piezas}
+        grupo["clave"] = clave
+        grupo["suspendido"] = "Suspendido" in estados
+        grupo["estado"] = next(e for e in ("Cliente", "Prospecto", "Suspendido") if e in estados)
+        # Para el buscador: que «Nequi», «celulares» o «fidelización» también encuentren al negocio.
+        grupo["detalle"] = " ".join(f"{p['nombre']} {p.get('detalle', '')} {p.get('programa', p.get('categoria', ''))}"
+                                    for p in piezas)
+    return sorted(grupos.values(), key=lambda g: g["clave"])
+
+
+def nombre_pieza(pieza: dict, grupo: dict) -> str:
+    """«Fidelización», «Página de pago»… y con su nombre propio si el negocio tiene varias iguales."""
+    if "programa" in pieza:
+        return pieza["programa"].removeprefix("SAVA ")
+    tipo = "Página de pago" if pieza["categoria"] == "Páginas de pago" else "Programa"
+    iguales = sum(p.get("categoria") == pieza["categoria"] for p in grupo["piezas"])
+    return f"{tipo}: {pieza['nombre']}" if iguales > 1 else tipo
+
+
+def leer_datos_pago(session=None) -> dict[str, dict]:
+    """Llave y titular oficiales por página. Es un apoyo: si no se puede leer, Master sigue igual."""
+    try:
+        r = (session or requests).get(URL_DATOS_PAGO, timeout=10)
+        paginas = r.json()["paginas"] if r.status_code == 200 else []
+        return {p["url"]: p for p in paginas}
+    except (requests.RequestException, ValueError, KeyError, TypeError):
+        return {}
 
 
 def productos(clientes: list[dict], enlaces: list[dict]) -> list[dict]:

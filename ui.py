@@ -192,8 +192,19 @@ button[kind="secondary"], a[kind="secondary"] {border-radius:13px !important; fo
 
 /* Clientes */
 .ficha {display:flex; gap:12px; align-items:center; min-height:44px;}
-.pie {display:flex; justify-content:space-between; align-items:center; gap:8px; margin-top:12px;}
-.pie .det {white-space:nowrap; overflow:hidden; text-overflow:ellipsis;}
+.piezas {display:grid; gap:6px; margin-top:12px;}
+.piezas a {display:flex; align-items:center; gap:8px; min-height:44px; padding:8px 12px; border-radius:12px; background:var(--suave);
+  border:1px solid var(--linea); color:var(--tinta) !important; font-size:.88rem; font-weight:600; text-decoration:none !important;}
+.piezas a > span:first-child {flex:1; min-width:0; overflow-wrap:anywhere;}
+.piezas a:hover, .piezas a:focus-visible {border-color:var(--azul);}
+.piezas em {font-style:normal; font-size:.72rem; font-weight:800; color:#92400E;}
+.piezas .ir {color:var(--gris);}
+.ficha .chip {margin-left:auto;}
+.datos {margin:0 !important; padding:0; border:1px solid var(--linea); border-radius:14px; background:var(--suave);}
+.datos p {margin:0 !important; display:flex; justify-content:space-between; gap:12px; padding:10px 14px;}
+.datos p + p {border-top:1px solid var(--linea);}
+.datos span {color:var(--gris); font-size:.86rem;}
+.datos b {color:var(--tinta); font-weight:700; text-align:right; overflow-wrap:anywhere;}
 .chip {flex:none; font-size:.75rem; font-weight:800; padding:3px 10px; border-radius:99px;}
 .chip.ok {background:#DCFCE7; color:#166534;}
 .chip.azul {background:#E8EEFC; color:var(--azul);}
@@ -377,12 +388,24 @@ def accesos(estados: dict[str, str]) -> None:
         for rol, e in estados.items()) + "</div>")
 
 
-def ficha(cliente: dict, estado: str) -> None:
-    _html(f'<div class="ficha">{_sigla(cliente["nombre"], cliente["color"] or AZUL)}<span class="cuerpo">'
-          f'<span class="nom">{escape(cliente["nombre"])}</span>'
-          f'<span class="det">{escape(cliente["programa"])} · {escape(cliente["tipo"])}</span></span></div>'
-          f'<div class="pie"><span class="det">?n={escape(cliente["slug"])}</span>'
-          f'<span class="chip {_ETIQUETAS[estado]}">{escape(estado)}</span></div>')
+def negocio(n: dict) -> None:
+    cantidad = len(n["piezas"])
+    _html(f'<div class="ficha">{_sigla(n["nombre"], n["color"] or AZUL)}<span class="cuerpo">'
+          f'<span class="nom">{escape(n["nombre"])}</span>'
+          f'<span class="det">{cantidad} {"producto" if cantidad == 1 else "productos"}</span></span>'
+          f'<span class="chip {_ETIQUETAS[n["estado"]]}">{escape(n["estado"])}</span></div>')
+
+
+def piezas(lista: list[tuple[str, str, bool]]) -> None:
+    """Lo vendido a un negocio: cada fila abre su enlace."""
+    _html('<div class="piezas">' + "".join(
+        f'<a href="{escape(url)}" target="_blank" rel="noopener noreferrer"><span>{escape(nombre)}</span>'
+        f'{"<em>Suspendido</em>" if suspendida else ""}<span class="ir" aria-hidden="true">↗</span></a>'
+        for nombre, url, suspendida in lista) + "</div>")
+
+
+def datos(filas: list[tuple[str, str]]) -> None:
+    _html('<div class="datos">' + "".join(f"<p><span>{escape(k)}</span><b>{escape(v)}</b></p>" for k, v in filas) + "</div>")
 
 
 def vista_previa(nombre: str, tipo: str, color: str, url: str) -> None:
