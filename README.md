@@ -1,7 +1,7 @@
 # SAVA Master
 
-Panel de SAVA para crear, suspender y dar clave nueva a los clientes de SAVA Basic y SAVA Stock,
-sin abrir un repositorio por cliente. El código no lleva claves ni datos: todo vive en Secrets y en
+Panel de SAVA para crear, suspender y dar clave nueva a los clientes de SAVA Basic, SAVA Stock
+y SAVA Fidelización, sin abrir un repositorio por cliente. El código no lleva claves ni datos: todo vive en Secrets y en
 las bases privadas.
 
 ## Desplegar en Streamlit Community Cloud
@@ -14,12 +14,19 @@ las bases privadas.
 `pip install -r requirements.txt pytest ruff && ruff check . && pytest` (incluye un recorrido de las pantallas sin GitHub)
 
 ## Pendiente
-- SAVA Fidelización, logo del cliente y datos de ejemplo.
+- Logo del cliente y datos de ejemplo al crear (los de Fidelización se ponen en Administración del negocio).
 
 ## Pantallas
-Inicio (panel de dirección), Crear (tres pasos con vista previa), Clientes (suspender, clave nueva, prospecto o
-cliente) y Productos (enlaces en línea). El diseño sigue la página de pagos de SAVA: fondo grafito, logo en blanco,
-accesos rápidos y tarjetas blancas (`ui.py`). La barra de Streamlit (GitHub, lápiz, compartir, estrella) va oculta.
+- **Inicio:** las cuatro tareas de siempre y lo que está por atender.
+- **Crear:** tres pasos con vista previa. En Fidelización los PIN salen solos o los escribe SAVA.
+- **Clientes:** «Administrar» abre la ficha: enlace y QR, PIN o clave, suspender, prospecto o cliente.
+- **PIN y claves:** cambia el PIN del mostrador, el de administración o los dos, y la clave de Basic y Stock.
+- **Seguridad:** revisión en vivo de cada base (privada, permiso, últimos cambios) y del cifrado de cada acceso.
+  Si existe `master/auditoria.json` en la base privada, muestra también el último informe de auditoría.
+- **Respaldo:** en Seguridad, un ZIP con todas las bases conectadas; pide otra vez la clave maestra.
+- **Enlaces:** todo lo que está en línea.
+
+El diseño (`ui.py`) sigue la página de pagos de SAVA. La barra de Streamlit va oculta.
 Tras cada guardado sale el aviso «Cambio guardado». Seguridad: ver `SECURITY.md`. Las lecturas de GitHub se guardan 5 minutos y se refrescan al guardar un cambio. Los enlaces y las etapas viven en `master/catalogo.json` de un repositorio privado, nunca aquí.
 
 ## Programas

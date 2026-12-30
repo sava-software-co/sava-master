@@ -6,9 +6,8 @@ La estructura sigue la página de pagos de SAVA: marca arriba, accesos rápidos 
 from __future__ import annotations
 
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 from urllib.parse import quote
-from zoneinfo import ZoneInfo
 
 import requests
 import streamlit as st
@@ -69,6 +68,18 @@ def _leer() -> dict:
     return core.leer_todo({p: registro(p) for p in programas()}, catalogo())
 
 
+@st.cache_data(ttl="5m", show_spinner="Revisando la seguridad…")
+def _auditar() -> dict:
+    informe = core.Auditoria(secreto("REPO_MASTER") or secreto("REPO_BASIC"), secreto("GITHUB_TOKEN"),
+                             secreto("GITHUB_BRANCH", "main"), session=_conexion("auditoria"))
+    return core.auditar({p: registro(p) for p in programas()}, informe, datetime.now(UTC))
+
+
+def olvidar_lecturas() -> None:
+    _leer.clear()
+    _auditar.clear()
+
+
 def conectada() -> bool:
     """Para la etiqueta de arriba: verde si todas las bases respondieron en la última lectura."""
     try:
@@ -92,44 +103,160 @@ def avisar(detalle: str = "") -> None:
     st.session_state.aviso = core.aviso_guardado(detalle)
 
 
+def sesion_al_dia() -> bool:
+    """Las ventanas y fragmentos no pasan por el control de arriba: cada guardado lo revisa aquí."""
+    if not core.sesion_vigente(st.session_state.get("ultimo"), time.time()):
+        return False
+    st.session_state.ultimo = time.time()
+    return True
+
+
 def guardar(accion, detalle: str) -> None:
     """Ejecuta un cambio, avisa y refresca. Si falla, el error se muestra donde se pulsó."""
+    if not sesion_al_dia():
+        st.rerun(scope="app")
     try:
         with st.spinner("Guardando…"):
             accion()
     except core.MasterError as error:
         st.error(str(error))
         return
-    _leer.clear()
+    olvidar_lecturas()
     avisar(detalle)
     st.rerun()
 
 
 # ---------- Ventanas ----------
 
-@st.dialog("Clave nueva", icon=":material/key:")
-def ventana_clave(c: dict) -> None:
-    if clave := st.session_state.get("clave_nueva"):
-        ui.listo("Cambio guardado. Cópiala ahora: no se vuelve a mostrar.")
-        entrega(c["url"], clave)
+def id_de(c: dict) -> str:
+    return f"{core.PROGRAMAS[c['programa']]['secreto']}-{c['slug']}"
+
+
+def elegir_pines(roles, clave: str, pregunta: str = "¿Cómo lo quieres?") -> dict[str, str]:
+    """Automático (recomendado) o escrito a mano. Devuelve solo lo escrito."""
+    modo = st.segmented_control(pregunta, ["auto", "propio"], default="auto", required=True, width="stretch",
+                                format_func={"auto": "Automático", "propio": "Lo escribo yo"}.get,
+                                key=f"modo-{clave}")
+    if modo == "auto":
+        return {}
+    return {rol: st.text_input(core.ROLES[rol], max_chars=core.PIN_MAX, key=f"pin-{rol}-{clave}", autocomplete="off",
+                               placeholder=f"Solo números, de {core.PIN_MIN} a {core.PIN_MAX}") for rol in roles}
+
+
+def cambiar_acceso(c: dict, accion) -> None:
+    """Guarda el PIN o la clave y lo deja en pantalla una sola vez, en el mismo lugar."""
+    if not sesion_al_dia():
+        st.rerun(scope="app")
+    try:
+        with st.spinner("Guardando…"):
+            claves = accion()
+    except core.MasterError as error:
+        st.error(str(error))
         return
-    st.write(f"La clave actual de **{c['nombre']}** dejará de servir.")
-    if st.button("Generar clave nueva", type="primary", width="stretch"):
-        try:
-            with st.spinner("Guardando…"):
-                st.session_state.clave_nueva = registro(c["programa"]).nueva_clave(c["slug"])
-        except core.MasterError as error:
-            st.error(str(error))
-            return
-        st.toast(core.aviso_guardado(f"clave nueva de {c['nombre']}"), icon=":material/check_circle:")
-        st.rerun(scope="fragment")
+    olvidar_lecturas()
+    st.session_state.entregar = {"id": id_de(c), "claves": claves}
+    st.toast(core.aviso_guardado(f"acceso nuevo de {c['nombre']}"), icon=":material/check_circle:")
+    st.rerun(scope="fragment")
 
 
-@st.dialog("Suspender programa", icon=":material/pause_circle:")
-def ventana_suspender(c: dict) -> None:
-    st.write(f"**{c['nombre']}** no podrá entrar hasta que lo reactives. Sus datos no se borran.")
-    if st.button("Suspender", type="primary", width="stretch"):
-        guardar(lambda: registro(c["programa"]).activar(c["slug"], False), f"{c['nombre']} quedó suspendido")
+def panel_acceso(c: dict) -> None:
+    """Cambiar los PIN (Fidelización) o la clave (Basic y Stock). Se usa en «PIN y claves» y en la ficha."""
+    clave, r = id_de(c), registro(c["programa"])
+    nuevo = st.session_state.get("entregar")
+    if nuevo and nuevo["id"] == clave:
+        ui.listo("Cambio guardado. Cópialo ahora: no se vuelve a mostrar.")
+        entrega(c["url"], nuevo["claves"])
+        if st.button("Ya lo copié", key=f"copiado-{clave}", type="primary", width="stretch"):
+            del st.session_state["entregar"]
+            st.rerun()
+        return
+    ui.accesos(c["acceso"])
+    if c["programa"] != "SAVA Fidelización":
+        st.caption("Se crea una clave al azar. La actual deja de servir.")
+        if st.button("Crear clave nueva", key=f"cambiar-{clave}", icon=":material/key:", type="primary", width="stretch"):
+            cambiar_acceso(c, lambda: r.nueva_clave(c["slug"]))
+        return
+    es_demo = c["slug"] in core.DEMOS_COMPARTIDOS
+    if "compartido" in c["acceso"].values():
+        st.info("Este demo abre con los mismos PIN de la app de Fidelización. Si le pones uno aquí, tendrá el suyo propio.")
+    cual = st.segmented_control("¿Qué PIN quieres cambiar?", [*core.ROLES, "ambos"], default="mostrador", required=True,
+                                width="stretch", key=f"cual-{clave}", format_func={
+                                    "mostrador": "Mostrador", "administracion": "Administración", "ambos": "Los dos"}.get)
+    roles = list(core.ROLES) if cual == "ambos" else [cual]
+    escritos = elegir_pines(roles, clave)
+    st.caption("El PIN anterior deja de servir y se cierra la sesión donde esté abierto, en menos de un minuto. "
+               "Los puntos y clientes del negocio no se tocan.")
+    incompleto = any(not v.strip() for v in escritos.values())
+    if st.button("Cambiar los dos PIN" if cual == "ambos" else f"Cambiar {core.ROLES[cual]}", key=f"cambiar-{clave}",
+                 icon=":material/pin:", type="primary", width="stretch", disabled=incompleto):
+        cambiar_acceso(c, lambda: r.cambiar_pin(c["slug"], roles, escritos))
+    if es_demo and "compartido" not in c["acceso"].values() and st.button(
+            "Volver a los PIN de la app", key=f"compartir-{clave}", icon=":material/undo:", width="stretch"):
+        guardar(lambda: r.usar_pin_compartido(c["slug"]), f"{c['nombre']} usa los PIN de la app")
+
+
+@st.dialog("Administrar negocio", icon=":material/storefront:", width="medium")
+def ventana_negocio(c: dict) -> None:
+    clave = id_de(c)
+    ui.ficha(c, core.estado(c))
+    acceso = "PIN" if c["programa"] == "SAVA Fidelización" else "Clave"
+    vista = st.segmented_control("Sección", ["Enlace y QR", acceso, "Estado"], default="Enlace y QR", required=True,
+                                 label_visibility="collapsed", width="stretch", key=f"vista-{clave}")
+    if vista == "Enlace y QR":
+        st.code(c["url"], language=None, wrap_lines=True)
+        qr = core.qr_png(c["url"])
+        a, b = st.columns([1, 1.4], vertical_alignment="center")
+        a.image(qr, width="stretch")
+        with b:
+            st.caption("El mismo enlace sirve para el chip NFC y para imprimir el QR.")
+            st.link_button("Abrir programa", c["url"], icon=":material/open_in_new:", type="primary", width="stretch")
+            if admin := core.PROGRAMAS[c["programa"]].get("admin"):
+                st.link_button("Abrir Administración", c["url"] + admin, icon=":material/tune:", width="stretch")
+            st.download_button("Descargar QR", qr, f"qr-{c['slug']}.png", "image/png", icon=":material/download:",
+                               width="stretch", on_click="ignore", key=f"qr-{clave}")
+    elif vista == "Estado":
+        otra = "cliente" if c["etapa"] == "prospecto" else "prospecto"
+        if st.button(f"Pasar a {otra}", key=f"e-{clave}", icon=":material/swap_horiz:", width="stretch"):
+            guardar(lambda: catalogo().marcar(f"{c['programa']}/{c['slug']}", otra), f"{c['nombre']} ahora es {otra}")
+        if c["activo"]:
+            st.caption("Al suspenderlo nadie podrá entrar hasta que lo reactives. Sus datos no se borran.")
+            if st.button("Suspender programa", key=f"s-{clave}", icon=":material/pause_circle:", width="stretch"):
+                guardar(lambda: registro(c["programa"]).activar(c["slug"], False), f"{c['nombre']} quedó suspendido")
+        elif st.button("Reactivar programa", key=f"r-{clave}", icon=":material/play_circle:", type="primary",
+                       width="stretch"):
+            guardar(lambda: registro(c["programa"]).activar(c["slug"], True), f"{c['nombre']} está activo")
+    else:
+        panel_acceso(c)
+
+
+@st.dialog("Descargar respaldo", icon=":material/cloud_download:")
+def ventana_respaldo() -> None:
+    if copia := st.session_state.get("respaldo"):
+        ui.listo("El respaldo está listo y completo.")
+        st.download_button("Guardar en este equipo", copia["datos"], copia["nombre"], "application/zip", type="primary",
+                           icon=":material/download:", width="stretch", on_click="ignore")
+        st.caption("Trae datos de los clientes: guárdalo en un lugar privado y no lo mandes por WhatsApp.")
+        return
+    st.write("Baja en un solo archivo la copia de: " + ", ".join(programas()) + ".")
+    with st.form("respaldo_form", border=False):
+        clave = st.text_input("Vuelve a escribir la clave maestra", type="password")
+        enviado = st.form_submit_button("Preparar respaldo", type="primary", width="stretch")
+    if not enviado:
+        return
+    if not sesion_al_dia():
+        st.rerun(scope="app")
+    if not candado().probar(clave, secreto("MASTER_PASSWORD")):
+        minutos = candado().minutos_bloqueado()
+        st.error(f"Demasiados intentos. Espera {minutos} min." if minutos else "Clave incorrecta.")
+        return
+    try:
+        with st.spinner("Copiando las bases…"):
+            datos = core.respaldar({p: registro(p) for p in programas()} | {"Catálogo": catalogo()})
+    except core.MasterError as error:
+        st.error(str(error))
+        return
+    st.session_state.respaldo = {"datos": datos, "nombre": f"respaldo-sava-{datetime.now(core.BOGOTA):%Y-%m-%d-%H%M}.zip"}
+    st.rerun(scope="fragment")
 
 
 @st.dialog("Agregar enlace", icon=":material/add_link:")
@@ -155,33 +282,66 @@ def ventana_quitar(enlaces: list[dict]) -> None:
 
 # ---------- Pantallas ----------
 
+def faltantes() -> list[str]:
+    return [p for p in core.PROGRAMAS if p not in programas()]
+
+
+def aviso_sin_conectar(p: str) -> str:
+    info = core.PROGRAMAS[p]
+    return (f"{p} aún no está conectado. En Streamlit, abre Settings, Secrets y agrega "
+            f"`{info['secreto']}` y `{info.get('token', 'GITHUB_TOKEN')}`.")
+
+
+def ir_a_pin(h: dict) -> None:
+    c, roles = h["cliente"], h["roles"]
+    st.session_state.pin_programa = c["programa"]
+    st.session_state.pin_negocio = id_de(c)
+    if c["programa"] == "SAVA Fidelización":
+        st.session_state[f"cual-{id_de(c)}"] = "ambos" if len(roles) > 1 else roles[0]
+    st.switch_page(P_PIN)
+
+
 def inicio() -> None:
     datos = cargar()
     clientes, todos = datos["clientes"], core.productos(datos["clientes"], datos["enlaces"])
-    ahora = datetime.now(ZoneInfo("America/Bogota"))
-    izquierda, derecha = st.columns([3, 1], vertical_alignment="bottom")
-    with izquierda:
-        ui.hero(f"{core.saludo(ahora.hour)}, Joseph",
-                f"{DIAS[ahora.weekday()].capitalize()} {ahora.day} de {MESES[ahora.month - 1]}", lema=True)
-    if derecha.button("Crear programa", icon=":material/add:", type="primary", width="stretch"):
-        st.switch_page(P_CREAR)
-    en = [e["categoria"] for e in todos]
+    ahora = datetime.now(core.BOGOTA)
+    ui.hero(f"{core.saludo(ahora.hour)}, Joseph",
+            f"{DIAS[ahora.weekday()].capitalize()} {ahora.day} de {MESES[ahora.month - 1]}. ¿Qué quieres hacer?")
+    with st.container(key="tareas"):
+        for i, (pagina, titulo, detalle) in enumerate([
+                (P_CREAR, "Crear un programa", "Para un prospecto o un cliente, en tres pasos."),
+                (P_PIN, "Cambiar un PIN o clave", "Fidelización, Basic y Stock, desde aquí."),
+                (P_CLIENTES, "Administrar un negocio", "Enlace, QR, suspender o reactivar."),
+                (P_SEGURIDAD, "Revisar la seguridad", "Bases, permisos y últimos cambios.")]):
+            with st.container(key=f"tarea_{i}"):
+                st.page_link(pagina, label=titulo, width="stretch")
+                ui.nota(detalle)
+    pendientes = core.revisar_clientes(clientes)
+    if pendientes or faltantes():
+        with st.container(key="panel_pendientes"):
+            ui.cabeza("Por atender", "Lo que necesita algo de ti.")
+            for i, h in enumerate(pendientes):
+                a, b = st.columns([3, 1], vertical_alignment="center")
+                with a:
+                    ui.revisiones([h])
+                if b.button("Corregir", key=f"corregir-{i}", width="stretch"):
+                    ir_a_pin(h)
+            for p in faltantes():
+                st.info(aviso_sin_conectar(p))
     with st.container(key="panel_resumen"):
         ui.cabeza("Resumen", "Todo lo que SAVA tiene en línea hoy.")
+        en = [e["categoria"] for e in todos]
         ui.cifras([("Programas de clientes", en.count("Programas de clientes")),
                    ("Páginas de pago", en.count("Páginas de pago")),
                    ("Prospectos con demo", sum(core.estado(c) == "Prospecto" for c in clientes)),
                    ("Suspendidos", sum(not c["activo"] for c in clientes))])
-    if clientes:
-        ui.seccion("Últimos creados", len(clientes[-3:]))
-        rejilla(clientes[-3:][::-1])
     accesos = [e for e in todos if e["categoria"] == "SAVA"]
     with st.container(key="panel_accesos"):
         ui.cabeza("Accesos de SAVA", "Toca una tarjeta para abrirla.", len(accesos))
         if accesos:
             ui.enlaces(accesos)
         else:
-            ui.vacio("Aún no hay accesos guardados. Agrégalos en Productos.")
+            ui.vacio("Aún no hay accesos guardados. Agrégalos en Enlaces.")
 
 
 @st.fragment
@@ -194,6 +354,7 @@ def formulario(clientes: list[dict]) -> None:
             ui.paso(1, "Elige el programa", True)
             disponibles = programas()
             programa = st.segmented_control("Programa", disponibles, default=disponibles[0], required=True,
+                                            format_func=lambda p: p.removeprefix("SAVA "),
                                             width="stretch")
             info = core.PROGRAMAS[programa]
             etapa = st.segmented_control("¿Para quién es?", ["prospecto", "cliente"], default="prospecto",
@@ -212,6 +373,7 @@ def formulario(clientes: list[dict]) -> None:
                 color = b.color_picker("Color", ui.AZUL)
             slug = st.text_input("Final del enlace (opcional)", live=True, max_chars=40,
                                  placeholder=core.slugify(nombre) or "Se arma con el nombre")
+            escritos = elegir_pines(core.ROLES, "crear", "PIN de mostrador y administración") if "admin" in info else {}
         with cabeza_2.container():
             ui.paso(2, "Escribe los datos", bool(nombre.strip()))
         with barra.container():
@@ -227,10 +389,14 @@ def formulario(clientes: list[dict]) -> None:
             st.warning("Ese enlace ya existe en este programa. Cambia el final del enlace.")
         elif len(usados) >= core.MAX_RECOMENDADO:
             st.warning(f"{programa} ya tiene {len(usados)} negocios; se recomiendan {core.MAX_RECOMENDADO} por base.")
-        if st.button("Crear programa", type="primary", width="stretch", disabled=not nombre.strip() or repetido):
+        incompleto = not nombre.strip() or any(not v.strip() for v in escritos.values())
+        extra = {"elegidos": escritos} if escritos else {}
+        if st.button("Crear programa", type="primary", width="stretch", disabled=incompleto or repetido):
+            if not sesion_al_dia():
+                st.rerun(scope="app")
             try:
                 with st.spinner("Creando el programa…"):
-                    final, claves = registro(programa).crear(nombre, slug, perfil, color)
+                    final, claves = registro(programa).crear(nombre, slug, perfil, color, **extra)
             except core.MasterError as error:
                 st.error(str(error))
                 return
@@ -241,7 +407,7 @@ def formulario(clientes: list[dict]) -> None:
                 catalogo().marcar(f"{programa}/{final}", etapa)
             except core.MasterError:
                 st.session_state.aviso = "Se creó, pero no se guardó si es prospecto. Márcalo en Clientes."
-            _leer.clear()
+            olvidar_lecturas()
             st.rerun()
 
 
@@ -265,33 +431,22 @@ def crear() -> None:
     ui.hero("Crear un programa", "Tres pasos: elige, escribe el nombre y entrégalo con su enlace y su clave.")
     if programas():
         formulario(cargar()["clientes"])
-        faltan = [p for p in core.PROGRAMAS if p not in programas()]
-        if faltan:
-            with st.container(key="panel_faltan"):
-                for p in faltan:
-                    st.caption(f"{p} aún no está conectado: faltan `{core.PROGRAMAS[p]['secreto']}` y su token en Secrets.")
+        for p in faltantes():
+            with st.container(key=f"panel_falta_{core.PROGRAMAS[p]['secreto']}"):
+                st.info(aviso_sin_conectar(p))
     else:
         st.warning("Configura `REPO_BASIC` o `REPO_STOCK` en Secrets.")
 
 
 def tarjeta(c: dict) -> None:
-    clave = f"{core.PROGRAMAS[c['programa']]['secreto']}-{c['slug']}"
+    clave = id_de(c)
     with st.container(key=f"card_{clave}"):
         ui.ficha(c, core.estado(c))
         fila = st.container(horizontal=True, wrap=False)
         fila.link_button("Abrir", c["url"], icon=":material/open_in_new:", width="stretch")
-        with fila.popover("Gestionar", width="stretch"):
-            if c["activo"]:
-                if st.button("Suspender", key=f"s-{clave}", icon=":material/pause_circle:", width="stretch"):
-                    ventana_suspender(c)
-            elif st.button("Reactivar", key=f"r-{clave}", icon=":material/play_circle:", width="stretch"):
-                guardar(lambda: registro(c["programa"]).activar(c["slug"], True), f"{c['nombre']} está activo")
-            otra = "cliente" if c["etapa"] == "prospecto" else "prospecto"
-            if st.button(f"Pasar a {otra}", key=f"e-{clave}", icon=":material/swap_horiz:", width="stretch"):
-                guardar(lambda: catalogo().marcar(f"{c['programa']}/{c['slug']}", otra), f"{c['nombre']} ahora es {otra}")
-            if st.button("Clave nueva", key=f"k-{clave}", icon=":material/key:", width="stretch"):
-                st.session_state.pop("clave_nueva", None)
-                ventana_clave(c)
+        if fila.button("Administrar", key=f"adm-{clave}", icon=":material/tune:", type="primary", width="stretch"):
+            st.session_state.pop("entregar", None)
+            ventana_negocio(c)
 
 
 def rejilla(clientes: list[dict]) -> None:
@@ -322,7 +477,7 @@ def lista_clientes(clientes: list[dict]) -> None:
 
 def pantalla_clientes() -> None:
     clientes = sorted(cargar()["clientes"], key=lambda c: c["nombre"].lower())
-    ui.hero("Clientes y prospectos", "Los programas que creas desde aquí. Los anteriores están en Productos.")
+    ui.hero("Clientes y prospectos", "Toca Administrar para ver el enlace, el QR, el PIN o la clave, y suspender o reactivar.")
     if not clientes:
         with st.container(key="panel_vacio"):
             ui.cabeza("Aún no has creado programas", "Crea el primero para un prospecto y aparecerá aquí con su enlace.")
@@ -330,6 +485,91 @@ def pantalla_clientes() -> None:
                 st.switch_page(P_CREAR)
         return
     lista_clientes(clientes)
+
+
+@st.fragment
+def elegir_y_cambiar(clientes: list[dict]) -> None:
+    disponibles = programas()
+    preferido = "SAVA Fidelización" if "SAVA Fidelización" in disponibles else disponibles[0]
+    if st.session_state.get("pin_programa") not in disponibles:
+        st.session_state.pin_programa = preferido
+    izquierda, derecha = st.columns([1, 1.2], gap="medium")
+    with izquierda, st.container(key="panel_elegir"):
+        ui.paso(1, "Elige el negocio", False)
+        programa = st.segmented_control("Programa", disponibles, required=True, width="stretch", key="pin_programa",
+                                        format_func=lambda p: p.removeprefix("SAVA "))
+        opciones = {id_de(c): c for c in clientes if c["programa"] == programa}
+        if not opciones:
+            ui.vacio(f"{programa} aún no tiene negocios. Crea el primero en Crear.")
+            return
+        if st.session_state.get("pin_negocio") not in opciones:
+            st.session_state.pin_negocio = next(iter(opciones))
+        elegido = st.radio("Negocio", list(opciones), key="pin_negocio", format_func=lambda i: opciones[i]["nombre"],
+                           captions=[core.estado(c) for c in opciones.values()])
+    with derecha, st.container(key="panel_cambiar"):
+        c = opciones[elegido]
+        ui.paso(2, f"Cambia el acceso de {c['nombre']}", False)
+        panel_acceso(c)
+
+
+def pantalla_pin() -> None:
+    ui.hero("PIN y claves", "Cambia el acceso de cualquier negocio. El nuevo se muestra una sola vez.")
+    if "SAVA Fidelización" in faltantes():
+        with st.container(key="panel_falta_pin"):
+            st.info(aviso_sin_conectar("SAVA Fidelización"))
+    if not programas():
+        return
+    elegir_y_cambiar(sorted(cargar()["clientes"], key=lambda c: c["nombre"].lower()))
+
+
+def pantalla_seguridad() -> None:
+    clientes = cargar()["clientes"]
+    ui.hero("Seguridad", "Revisión en vivo de las bases, los permisos y el acceso de cada negocio.")
+    if not programas():
+        return
+    datos = _auditar()
+    accesos = core.revisar_clientes(clientes)
+    informe = datos["informe"]
+    todas = [h for b in datos["bases"] for h in b["revisiones"]] + accesos
+    niveles = [h["nivel"] for h in todas] + [p["estado"] for p in informe.get("programas", [])]
+    with st.container(key="panel_veredicto"):
+        a, b = st.columns([3, 1], vertical_alignment="center")
+        with a:
+            ui.veredicto(core.peor(niveles), sum(n != "ok" for n in niveles))
+        if b.button("Revisar de nuevo", icon=":material/refresh:", width="stretch"):
+            olvidar_lecturas()
+            st.rerun()
+    with st.container(key="panel_respaldo"):
+        a, b = st.columns([3, 1], vertical_alignment="center")
+        with a:
+            ui.cabeza("Respaldo de las bases", "Descarga una copia y guárdala fuera de GitHub, por ejemplo cada semana.")
+        if b.button("Descargar respaldo", icon=":material/cloud_download:", type="primary", width="stretch"):
+            st.session_state.pop("respaldo", None)
+            ventana_respaldo()
+    with st.container(key="panel_accesos_seg"):
+        ui.cabeza("PIN y claves de los negocios", "Aquí nunca se guardan a la vista: solo su versión cifrada.", len(clientes))
+        if not accesos:
+            ui.revisiones([core.hallazgo("ok", "Todos los negocios tienen su acceso protegido",
+                                         "Cada PIN y cada clave está cifrado con el nivel actual.")])
+        for i, h in enumerate(accesos):
+            a, b = st.columns([3, 1], vertical_alignment="center")
+            with a:
+                ui.revisiones([h])
+            if b.button("Corregir", key=f"seg-{i}", width="stretch"):
+                ir_a_pin(h)
+    for i, base in enumerate(datos["bases"]):
+        with st.container(key=f"panel_base_{i}"):
+            ui.cabeza(f"Base de {base['programa']}")
+            ui.revisiones(base["revisiones"])
+            if base["cambios"]:
+                with st.expander("Últimos cambios de esta base", icon=":material/history:"):
+                    ui.historial([(core.fecha_corta(x["fecha"]), x["texto"]) for x in base["cambios"]])
+                    st.caption("Si ves un cambio que no hiciste tú, cambia el PIN de ese negocio y tu clave maestra.")
+    if informe:
+        with st.container(key="panel_informe"):
+            ui.cabeza("Última auditoría de los programas", f"Hecha el {informe['fecha']}." if informe["fecha"] else "")
+            ui.revisiones([core.hallazgo(p["estado"], p["programa"], " ".join(
+                [p["resumen"], *(f"Falta: {x}" for x in p["pendientes"])])) for p in informe["programas"]])
 
 
 @st.fragment
@@ -360,7 +600,7 @@ def lista_productos(todos: list[dict], enlaces: list[dict]) -> None:
 
 def pantalla_productos() -> None:
     datos = cargar()
-    ui.hero("Productos en línea", "Todo lo que SAVA tiene publicado. Toca una tarjeta para abrirla.")
+    ui.hero("Enlaces de SAVA", "Todo lo que SAVA tiene publicado. Toca una tarjeta para abrirla.")
     lista_productos(core.productos(datos["clientes"], datos["enlaces"]), datos["enlaces"])
 
 
@@ -392,7 +632,7 @@ def entrar() -> None:
 
 
 def menu(actual) -> None:
-    """Los accesos rápidos, como los cuatro botones de la página de pagos. El de la pantalla abierta se resalta."""
+    """Las seis pantallas, siempre a la vista. El de la pantalla abierta se resalta."""
     with st.container(key="menu"):
         for p in MENU:
             nombre = p.url_path or "inicio"
@@ -402,9 +642,11 @@ def menu(actual) -> None:
 
 P_INICIO = st.Page(inicio, title="Inicio", icon=":material/home:", default=True)
 P_CREAR = st.Page(crear, title="Crear", icon=":material/add_circle:", url_path="crear")
-MENU = [P_INICIO, P_CREAR,
-        st.Page(pantalla_clientes, title="Clientes", icon=":material/storefront:", url_path="clientes"),
-        st.Page(pantalla_productos, title="Productos", icon=":material/apps:", url_path="productos")]
+P_CLIENTES = st.Page(pantalla_clientes, title="Clientes", icon=":material/storefront:", url_path="clientes")
+P_PIN = st.Page(pantalla_pin, title="PIN y claves", icon=":material/pin:", url_path="pin")
+P_SEGURIDAD = st.Page(pantalla_seguridad, title="Seguridad", icon=":material/shield:", url_path="seguridad")
+P_ENLACES = st.Page(pantalla_productos, title="Enlaces", icon=":material/link:", url_path="productos")
+MENU = [P_INICIO, P_CREAR, P_CLIENTES, P_PIN, P_SEGURIDAD, P_ENLACES]
 
 ui.estilos()
 dentro = st.session_state.get("dentro", False)
@@ -414,9 +656,13 @@ if dentro and not core.sesion_vigente(st.session_state.get("ultimo"), time.time(
 pagina = st.navigation(MENU, position="hidden")
 if dentro:
     st.session_state.ultimo = time.time()
+    if st.session_state.get("pantalla") != pagina.url_path:  # un PIN recién creado no queda a la vista al salir
+        st.session_state.pop("entregar", None)
+        st.session_state.pop("respaldo", None)
+        st.session_state.pantalla = pagina.url_path
     if aviso := st.session_state.pop("aviso", None):
         st.toast(aviso, icon=":material/check_circle:")
-    with st.container(key="marca", horizontal=True, vertical_alignment="center"):
+    with st.container(key="marca", horizontal=True, vertical_alignment="center", wrap=False):
         ui.marca(conectada())
         st.button("Salir", key="salir", icon=":material/logout:", on_click=salir)
     menu(pagina)

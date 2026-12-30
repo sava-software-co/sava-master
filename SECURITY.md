@@ -8,6 +8,11 @@ Protocolo de ciberseguridad de SAVA: seguridad ante todo, con privacidad, buen f
 - **Sesión:** se cierra sola tras 30 minutos sin uso, por si el equipo queda abierto.
 - **Claves de los clientes:** se generan al azar y solo se guarda su resumen (PBKDF2-SHA256, 600.000 vueltas).
   Se muestran una sola vez, al crearlas.
+- **PIN de Fidelización:** los escritos a mano llevan de 6 a 12 números y no pueden ser fáciles (111111, 123456).
+  Al salir de la pantalla, el PIN recién creado deja de verse. Cambiar uno cierra las sesiones abiertas con el anterior.
+- **Revisión:** la pantalla Seguridad avisa si una base es pública, si el permiso de GitHub vence en 21 días o menos y
+  si un acceso falta o tiene un cifrado viejo. Nunca muestra el PIN, la clave ni su resumen.
+- **Respaldo:** se descarga completo o no se entrega, y exige volver a escribir la clave maestra.
 - **Datos:** viven en repositorios privados. El código público no lleva claves, tokens ni nombres de clientes.
 - **Pantalla:** todo texto que entra se escapa antes de dibujarse; los enlaces del catálogo deben ser `https://`.
 - **Errores:** a quien entra nunca se le muestra el detalle técnico (`showErrorDetails = "none"`).

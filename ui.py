@@ -81,21 +81,52 @@ html, body {background:#1E232B;}
   animation:float 6s ease-in-out 1s infinite;}
 .lockup .lema {position:relative; max-width:340px; margin:14px auto 14px; font-size:15px; line-height:1.45; color:#E2E8F0;}
 
-/* Accesos rápidos: los cuatro botones de la página de pagos */
-.st-key-menu {display:grid !important; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px !important;
-  margin:14px 0 6px; animation:rise .8s .15s var(--ease) both;}
+/* Menú: las seis pantallas en una fila; en celular, 3 x 2 */
+.st-key-menu {display:grid !important; grid-template-columns:repeat(6, minmax(0,1fr)); gap:6px !important;
+  margin:12px 0 4px; padding:6px; border-radius:18px; background:rgba(255,255,255,.06);
+  border:1px solid rgba(255,255,255,.14);}
 .st-key-menu > div {width:auto !important; min-width:0;}
-[class*="st-key-ir_"] a, [class*="st-key-iron_"] a {min-height:64px; padding:10px 14px !important; gap:12px;
-  border-radius:18px !important; background:rgba(255,255,255,.06) !important; border:1px solid rgba(255,255,255,.14);
-  transition:transform .2s var(--ease), background .2s, border-color .2s;}
-[class*="st-key-ir_"] a:hover, [class*="st-key-ir_"] a:focus-visible {transform:translateY(-2px);
-  background:rgba(29,78,216,.28) !important; border-color:rgba(255,255,255,.35);}
-[class*="st-key-ir_"] a:active {transform:scale(.97);}
-[class*="st-key-iron_"] a {background:rgba(29,78,216,.34) !important; border-color:rgba(255,255,255,.42);}
-[class*="st-key-ir_"] a p, [class*="st-key-iron_"] a p {color:#FFFFFF !important; font-weight:800; font-size:15px;}
+[class*="st-key-ir_"] a, [class*="st-key-iron_"] a {min-height:48px; padding:6px 8px !important; gap:7px;
+  justify-content:center; border-radius:13px !important; background:transparent !important; transition:background .2s;}
+[class*="st-key-ir_"] a:hover, [class*="st-key-ir_"] a:focus-visible {background:rgba(255,255,255,.12) !important;}
+[class*="st-key-iron_"] a {background:var(--azul) !important; box-shadow:0 8px 18px rgba(29,78,216,.45);}
+[class*="st-key-ir_"] a p, [class*="st-key-iron_"] a p {color:#FFFFFF !important; font-weight:700; font-size:14px;}
 [class*="st-key-ir_"] [data-testid="stIconMaterial"], [class*="st-key-iron_"] [data-testid="stIconMaterial"] {
-  flex:none; display:grid; place-items:center; width:40px; height:40px; border-radius:13px; font-size:22px;
-  background:var(--azul); color:#FFFFFF !important; box-shadow:0 8px 18px rgba(29,78,216,.45);}
+  flex:none; font-size:20px; color:#FFFFFF !important;}
+
+/* Tareas del inicio: toda la tarjeta abre la pantalla */
+.st-key-tareas {display:grid !important; grid-template-columns:repeat(4, minmax(0,1fr)); gap:12px !important; margin:10px 0 6px;
+  align-items:stretch !important;}
+.st-key-tareas > div {width:auto !important; min-width:0;}
+[class*="st-key-tarea_"] {position:relative; height:100%; padding:18px 16px; gap:6px !important; border-radius:20px;
+  background:#FFFFFF; box-shadow:0 6px 16px rgba(0,0,0,.25); transition:transform .2s var(--ease);}
+[class*="st-key-tarea_"]:hover {transform:translateY(-2px);}
+[class*="st-key-tarea_"] [data-testid="stPageLink"], [class*="st-key-tarea_"] [data-testid="stPageLink"] * {position:static;}
+[class*="st-key-tarea_"] a {display:block !important; padding:0 !important; background:transparent !important;}
+[class*="st-key-tarea_"] a:after {content:""; position:absolute; inset:0; border-radius:20px;}
+[class*="st-key-tarea_"] a:focus-visible:after {outline:3px solid #93B4FF; outline-offset:2px;}
+[class*="st-key-tarea_"] a p {color:var(--tinta) !important; font:800 1.05rem/1.25 Poppins,Inter,sans-serif;
+  white-space:normal; margin-top:10px;}
+[class*="st-key-tarea_"] a > span:first-child {display:block; width:auto; height:auto; margin:0;}
+[class*="st-key-tarea_"] a [data-testid="stIconMaterial"] {display:grid; place-items:center; width:44px !important; height:44px !important;
+  min-width:44px; border-radius:14px; font-size:24px; background:var(--azul); color:#FFFFFF !important;}
+.nota {color:var(--gris); font-size:14px; line-height:1.4; margin:0;}
+
+/* Revisiones de seguridad */
+.revs {display:flex; flex-direction:column; gap:8px; margin-top:10px;}
+.rev {display:flex; gap:12px; align-items:flex-start; padding:12px 14px; border-radius:16px; background:var(--suave);
+  border:1px solid var(--linea);}
+.rev > b {flex:none; display:grid; place-items:center; width:26px; height:26px; border-radius:50%; font-size:14px; color:#FFFFFF;}
+.rev.ok > b {background:var(--okd);} .rev.atencion > b {background:#B45309;} .rev.riesgo > b {background:#B91C1C;}
+.rev.atencion {background:#FFFBEB; border-color:#FDE68A;} .rev.riesgo {background:#FEF2F2; border-color:#FECACA;}
+.veredicto {display:flex; gap:14px; align-items:center;}
+.veredicto > b {flex:none; display:grid; place-items:center; width:52px; height:52px; border-radius:50%; font-size:24px; color:#FFFFFF;}
+.veredicto.ok > b {background:var(--okd);} .veredicto.atencion > b {background:#B45309;} .veredicto.riesgo > b {background:#B91C1C;}
+.veredicto strong {display:block; font:900 1.25rem/1.2 Poppins,Inter,sans-serif; color:var(--tinta);}
+.accesos {display:flex; flex-wrap:wrap; gap:8px; margin:4px 0;}
+.hist {list-style:none; margin:0; padding:0;}
+.hist li {display:flex; gap:14px; padding:8px 0; border-bottom:1px solid var(--linea); font-size:14px; color:var(--tinta);}
+.hist time {flex:none; color:var(--gris); font-variant-numeric:tabular-nums;}
 
 /* Tarjetas blancas con la franja azul que recorre el borde */
 [class*="st-key-panel_"], [class*="st-key-card_"] {position:relative; overflow:hidden; background:#FFFFFF;
@@ -209,10 +240,15 @@ button[kind="secondary"], a[kind="secondary"] {border-radius:13px !important; fo
 @keyframes sweep {from {background-position:100% 0} to {background-position:-150% 0}}
 @keyframes pop {0% {opacity:0; transform:scale(.6)} 70% {opacity:1; transform:scale(1.1)} 100% {transform:none}}
 
-/* Celular: accesos en 2 x 2, como en la página de pagos */
+/* Celular */
 @media (max-width:640px) {
   .block-container, [data-testid="stMainBlockContainer"] {padding-left:14px !important; padding-right:14px !important;}
-  .st-key-menu {grid-template-columns:repeat(2, minmax(0,1fr));}
+  .st-key-menu {grid-template-columns:repeat(3, minmax(0,1fr));}
+  [class*="st-key-ir_"] a, [class*="st-key-iron_"] a {flex-direction:column; gap:2px; min-height:56px;}
+  [class*="st-key-ir_"] a p, [class*="st-key-iron_"] a p {font-size:12.5px;}
+  .st-key-tareas {grid-template-columns:repeat(2, minmax(0,1fr)); gap:10px !important;}
+  [class*="st-key-tarea_"] {padding:14px 12px;}
+  .hist li {flex-direction:column; gap:0;}
   .marca img {width:96px;}
   .marca .tag {display:none;}
   .hero h1 {font-size:1.55rem;}
@@ -300,6 +336,45 @@ def enlaces(lista: list[dict]) -> None:
         f'<span class="cuerpo"><span class="nom">{escape(e["nombre"])}</span>'
         f'<span class="det">{escape(e.get("detalle", ""))}</span></span>'
         '<span class="ir" aria-hidden="true">↗</span></a>' for e in lista) + "</div>")
+
+
+def nota(texto: str) -> None:
+    _html(f'<p class="nota">{escape(texto)}</p>')
+
+
+_SIGNO = {"ok": "✓", "atencion": "!", "riesgo": "!"}
+
+
+def revisiones(lista: list[dict]) -> None:
+    """Una fila por revisión: verde si está bien, ámbar o rojo si hay que hacer algo."""
+    _html('<div class="revs">' + "".join(
+        f'<div class="rev {h["nivel"]}"><b aria-hidden="true">{_SIGNO[h["nivel"]]}</b><span class="cuerpo">'
+        f'<span class="nom">{escape(h["titulo"])}</span><span class="det">{escape(h["detalle"])}</span></span></div>'
+        for h in lista) + "</div>")
+
+
+def veredicto(nivel: str, pendientes: int) -> None:
+    titulo = {"ok": "Todo en orden", "atencion": "Hay cosas por mejorar", "riesgo": "Hay algo urgente"}[nivel]
+    detalle = ("No hay nada pendiente." if not pendientes else
+               "Hay 1 punto por atender, abajo." if pendientes == 1 else f"Hay {pendientes} puntos por atender, abajo.")
+    _html(f'<div class="veredicto {nivel}"><b aria-hidden="true">{_SIGNO[nivel]}</b><span class="cuerpo">'
+          f'<strong>{escape(titulo)}</strong><span class="det">{escape(detalle)}</span></span></div>')
+
+
+def historial(cambios: list[tuple[str, str]]) -> None:
+    _html('<ul class="hist">' + "".join(
+        f"<li><time>{escape(fecha)}</time><span>{escape(texto)}</span></li>" for fecha, texto in cambios) + "</ul>")
+
+
+_NOMBRE_ACCESO = {"clave": "Clave", "mostrador": "Mostrador", "administracion": "Administración"}
+_TEXTO_ACCESO = {"fuerte": ("ok", "protegido"), "debil": ("alerta", "cifrado viejo"), "sin": ("alerta", "sin poner"),
+                 "compartido": ("azul", "PIN de la app")}
+
+
+def accesos(estados: dict[str, str]) -> None:
+    _html('<div class="accesos">' + "".join(
+        f'<span class="chip {_TEXTO_ACCESO[e][0]}">{escape(_NOMBRE_ACCESO[rol])}: {_TEXTO_ACCESO[e][1]}</span>'
+        for rol, e in estados.items()) + "</div>")
 
 
 def ficha(cliente: dict, estado: str) -> None:
