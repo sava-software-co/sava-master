@@ -5,6 +5,7 @@ La estructura sigue la página de pagos de SAVA: marca arriba, accesos rápidos 
 
 from __future__ import annotations
 
+import secrets
 import time
 from datetime import UTC, datetime
 from urllib.parse import quote
@@ -34,6 +35,26 @@ def secreto(nombre: str, defecto: str = "") -> str:
 @st.cache_resource
 def candado() -> core.Candado:
     return core.Candado()
+
+
+@st.cache_resource
+def sesiones() -> core.Sesiones:
+    return core.Sesiones()
+
+
+@st.cache_resource
+def una_vez() -> core.UnaVez:
+    return core.UnaVez()
+
+
+def ficha(operacion: str) -> str:
+    """Número de la operación en curso: cambia solo cuando termina (`terminar`)."""
+    return st.session_state.setdefault(f"ficha-{operacion}", secrets.token_hex(8))
+
+
+def terminar(operacion: str) -> None:
+    una_vez().olvidar(ficha(operacion))
+    del st.session_state[f"ficha-{operacion}"]
 
 
 @st.cache_resource
@@ -113,11 +134,14 @@ def sesion_al_dia() -> bool:
     if not core.sesion_vigente(st.session_state.get("ultimo"), time.time()):
         return False
     st.session_state.ultimo = time.time()
+    sesiones().usar(st.session_state.get("ficha_sesion"), secreto("MASTER_PASSWORD"), time.time())
     return True
 
 
-def guardar(accion, detalle: str) -> None:
-    """Ejecuta un cambio, avisa y refresca. Si falla, el error se muestra donde se pulsó."""
+def guardar(accion, detalle: str, *, seguir: bool = False) -> None:
+    """Ejecuta un cambio, avisa y refresca. Si falla, el error se muestra donde se pulsó.
+
+    Con `seguir` la ventana queda abierta y en la misma sección, ya con el dato nuevo."""
     if not sesion_al_dia():
         st.rerun(scope="app")
     try:
@@ -127,6 +151,9 @@ def guardar(accion, detalle: str) -> None:
         st.error(str(error))
         return
     olvidar_lecturas()
+    if seguir:
+        st.toast(core.aviso_guardado(detalle), icon=":material/check_circle:")
+        st.rerun(scope="fragment")
     avisar(detalle)
     st.rerun()
 
@@ -152,14 +179,16 @@ def cambiar_acceso(c: dict, accion) -> None:
     """Guarda el PIN o la clave y lo deja en pantalla una sola vez, en el mismo lugar."""
     if not sesion_al_dia():
         st.rerun(scope="app")
+    operacion = f"acceso-{id_de(c)}"
     try:
         with st.spinner("Guardando…"):
-            claves = accion()
+            claves = una_vez().hacer(ficha(operacion), accion)
     except core.MasterError as error:
         st.error(str(error))
         return
     olvidar_lecturas()
     st.session_state.entregar = {"id": id_de(c), "claves": claves}
+    terminar(operacion)
     st.toast(core.aviso_guardado(f"acceso nuevo de {c['nombre']}"), icon=":material/check_circle:")
     st.rerun(scope="fragment")
 
@@ -173,7 +202,7 @@ def panel_acceso(c: dict) -> None:
         entrega(c["url"], nuevo["claves"])
         if st.button("Ya lo copié", key=f"copiado-{clave}", type="primary", width="stretch"):
             del st.session_state["entregar"]
-            st.rerun()
+            st.rerun(scope="fragment")  # sigue en el mismo negocio y en la misma sección
         return
     ui.accesos(c["acceso"])
     if c["programa"] != "SAVA Fidelización":
@@ -197,11 +226,25 @@ def panel_acceso(c: dict) -> None:
         cambiar_acceso(c, lambda: r.cambiar_pin(c["slug"], roles, escritos))
     if es_demo and "compartido" not in c["acceso"].values() and st.button(
             "Volver a los PIN de la app", key=f"compartir-{clave}", icon=":material/undo:", width="stretch"):
-        guardar(lambda: r.usar_pin_compartido(c["slug"]), f"{c['nombre']} usa los PIN de la app")
+        guardar(lambda: r.usar_pin_compartido(c["slug"]), f"{c['nombre']} usa los PIN de la app", seguir=True)
 
 
-@st.dialog("Administrar negocio", icon=":material/storefront:", width="medium")
+def al_dia(negocio: dict) -> dict:
+    """El negocio como está guardado ahora: la ventana sigue abierta después de cada cambio."""
+    try:
+        datos = _leer()
+    except core.MasterError:
+        return negocio
+    if datos["errores"]:
+        _leer.clear()  # igual que en `cargar`: un fallo pasajero no debe quedarse guardado
+        return negocio
+    grupos = core.agrupar(datos["clientes"], datos["enlaces"])
+    return next((n for n in grupos if n["clave"] == negocio["clave"]), negocio)
+
+
+@st.dialog("Administrar negocio", icon=":material/storefront:", width="medium", on_dismiss="rerun")
 def ventana_negocio(negocio: dict) -> None:
+    negocio = al_dia(negocio)
     piezas = {p["url"]: p for p in negocio["piezas"]}
     elegida = next(iter(piezas))
     ui.negocio(negocio)
@@ -253,14 +296,16 @@ def panel_programa(c: dict) -> None:
     elif vista == "Estado":
         otra = "cliente" if c["etapa"] == "prospecto" else "prospecto"
         if st.button(f"Pasar a {otra}", key=f"e-{clave}", icon=":material/swap_horiz:", width="stretch"):
-            guardar(lambda: catalogo().marcar(f"{c['programa']}/{c['slug']}", otra), f"{c['nombre']} ahora es {otra}")
+            guardar(lambda: catalogo().marcar(f"{c['programa']}/{c['slug']}", otra), f"{c['nombre']} ahora es {otra}",
+                    seguir=True)
         if c["activo"]:
             st.caption("Al suspenderlo nadie podrá entrar hasta que lo reactives. Sus datos no se borran.")
             if st.button("Suspender programa", key=f"s-{clave}", icon=":material/pause_circle:", width="stretch"):
-                guardar(lambda: registro(c["programa"]).activar(c["slug"], False), f"{c['nombre']} quedó suspendido")
+                guardar(lambda: registro(c["programa"]).activar(c["slug"], False), f"{c['nombre']} quedó suspendido",
+                        seguir=True)
         elif st.button("Reactivar programa", key=f"r-{clave}", icon=":material/play_circle:", type="primary",
                        width="stretch"):
-            guardar(lambda: registro(c["programa"]).activar(c["slug"], True), f"{c['nombre']} está activo")
+            guardar(lambda: registro(c["programa"]).activar(c["slug"], True), f"{c['nombre']} está activo", seguir=True)
     else:
         panel_acceso(c)
 
@@ -394,15 +439,17 @@ def formulario(clientes: list[dict]) -> None:
             ui.paso(1, "Elige el programa", True)
             disponibles = programas()
             programa = st.segmented_control("Programa", disponibles, default=disponibles[0], required=True,
+                                            key="crear_programa",
                                             format_func=lambda p: p.removeprefix("SAVA "),
                                             width="stretch")
             info = core.PROGRAMAS[programa]
             etapa = st.segmented_control("¿Para quién es?", ["prospecto", "cliente"], default="prospecto",
-                                         required=True, format_func={"prospecto": "Prospecto", "cliente": "Cliente"}.get,
+                                         required=True, key="crear_etapa", format_func={"prospecto": "Prospecto", "cliente": "Cliente"}.get,
                                          width="stretch")
         with st.container(key="paso_2"):
             cabeza_2 = st.empty()
-            nombre = st.text_input("Nombre del negocio", max_chars=60, live=True, placeholder="Como lo ve su clientela")
+            nombre = st.text_input("Nombre del negocio", max_chars=60, live=True, key="crear_nombre",
+                                   placeholder="Como lo ve su clientela")
             if "admin" in info:  # el tipo es único y el color se elige dentro del programa
                 perfil, color = next(iter(info["perfiles"])), ui.AZUL
                 st.caption("El color, el logo y el premio se ponen después, en Administración del negocio.")
@@ -410,8 +457,8 @@ def formulario(clientes: list[dict]) -> None:
                 a, b = st.columns([3, 1])
                 perfil = a.selectbox("Tipo de negocio", list(info["perfiles"]), format_func=info["perfiles"].get,
                                      key=f"perfil-{programa}")
-                color = b.color_picker("Color", ui.AZUL)
-            slug = st.text_input("Final del enlace (opcional)", live=True, max_chars=40,
+                color = b.color_picker("Color", ui.AZUL, key="crear_color")
+            slug = st.text_input("Final del enlace (opcional)", live=True, max_chars=40, key="crear_slug",
                                  placeholder=core.slugify(nombre) or "Se arma con el nombre")
             escritos = elegir_pines(core.ROLES, "crear", "PIN de mostrador y administración") if "admin" in info else {}
         with cabeza_2.container():
@@ -436,12 +483,14 @@ def formulario(clientes: list[dict]) -> None:
                 st.rerun(scope="app")
             try:
                 with st.spinner("Creando el programa…"):
-                    final, claves = registro(programa).crear(nombre, slug, perfil, color, **extra)
+                    final, claves = una_vez().hacer(
+                        ficha("crear"), lambda: registro(programa).crear(nombre, slug, perfil, color, **extra))
             except core.MasterError as error:
                 st.error(str(error))
                 return
             st.session_state.nuevo = {"nombre": nombre.strip(), "url": f"{info['url']}/?n={final}", "claves": claves,
                                       "admin": info.get("admin", "")}
+            terminar("crear")
             avisar(f"{nombre.strip()} creado")
             try:
                 catalogo().marcar(f"{programa}/{final}", etapa)
@@ -502,9 +551,11 @@ def lista_clientes(negocios: list[dict]) -> None:
               "Suspendidos": [n for n in negocios if n["suspendido"]], "Todos": negocios}
     with st.container(key="panel_filtros"):
         a, b = st.columns([1, 1.4], vertical_alignment="center")
-        texto = a.text_input("Buscar", placeholder="Buscar negocio", icon=":material/search:", live=True,
+        # Con `key`, el filtro no se reinicia cuando cambian los números de cada grupo.
+        texto = a.text_input("Buscar", placeholder="Buscar negocio", key="clientes_texto", icon=":material/search:", live=True,
                              label_visibility="collapsed")
-        filtro = b.pills("Estado", list(grupos), default="Clientes" if grupos["Clientes"] else "Todos", required=True, label_visibility="collapsed",
+        filtro = b.pills("Estado", list(grupos), default="Clientes" if grupos["Clientes"] else "Todos",
+                         required=True, key="clientes_filtro", label_visibility="collapsed",
                          format_func=lambda g: f"{g} {len(grupos[g])}")
     visibles = core.buscar(grupos[filtro], texto)
     ui.seccion(filtro, len(visibles))
@@ -616,9 +667,9 @@ def pantalla_seguridad() -> None:
 def lista_productos(todos: list[dict], enlaces: list[dict], negocios: list[str]) -> None:
     with st.container(key="panel_buscar"):
         a, b, c, d = st.columns([1.4, 2, .8, .8], vertical_alignment="center")
-        texto = a.text_input("Buscar", placeholder="Buscar producto o negocio", icon=":material/search:", live=True,
+        texto = a.text_input("Buscar", placeholder="Buscar producto o negocio", key="enlaces_texto", icon=":material/search:", live=True,
                              label_visibility="collapsed")
-        categoria = b.pills("Categoría", ["Todos", *core.CATEGORIAS], default="Todos", required=True,
+        categoria = b.pills("Categoría", ["Todos", *core.CATEGORIAS], default="Todos", required=True, key="enlaces_categoria",
                             label_visibility="collapsed")
         if c.button("Agregar", icon=":material/add_link:", type="primary", width="stretch"):
             ventana_agregar(negocios)
@@ -645,8 +696,44 @@ def pantalla_productos() -> None:
                     [n["nombre"] for n in core.agrupar(datos["clientes"], datos["enlaces"])])
 
 
-def salir() -> None:
+COOKIE = "sava_master_sesion"
+
+
+def abrir_sesion(maestra: str) -> None:
+    st.session_state.dentro = True
+    st.session_state.ultimo = time.time()
+    st.session_state.ficha_sesion = st.session_state.escribir_cookie = sesiones().abrir(maestra, time.time())
+
+
+def recuperar_sesion() -> None:
+    """Tras recargar la página: sigue dentro si la sesión de este navegador aún está abierta."""
+    if "dentro" in st.session_state:
+        return
+    guardada = st.context.cookies.get(COOKIE)
+    st.session_state.dentro = sesiones().usar(guardada, secreto("MASTER_PASSWORD"), time.time())
+    if st.session_state.dentro:
+        st.session_state.ultimo, st.session_state.ficha_sesion = time.time(), guardada
+
+
+def cerrar_sesion(**dejar) -> None:
+    sesiones().cerrar(st.session_state.get("ficha_sesion"))
     st.session_state.clear()
+    st.session_state.update(dentro=False, escribir_cookie="", **dejar)
+
+
+def galleta() -> None:
+    """Escribe o borra la ficha del navegador. El contenedor existe siempre: si apareciera y desapareciera,
+    movería lo de abajo y la página se redibujaría desde cero."""
+    with st.container(key="galleta"):
+        ficha_nueva = st.session_state.pop("escribir_cookie", None)
+        if ficha_nueva is not None:
+            st.html(f"<script>document.cookie = '{COOKIE}={ficha_nueva}; path=/; SameSite=Lax"
+                    f"{'' if ficha_nueva else '; max-age=0'}' + (location.protocol === 'https:' ? '; Secure' : '');"
+                    "</script>", unsafe_allow_javascript=True)
+
+
+def salir() -> None:
+    cerrar_sesion()
 
 
 def entrar() -> None:
@@ -664,8 +751,7 @@ def entrar() -> None:
             enviado = st.form_submit_button("Entrar", type="primary", width="stretch")
         if enviado:
             if candado().probar(clave, maestra):
-                st.session_state.dentro = True
-                st.session_state.ultimo = time.time()
+                abrir_sesion(maestra)
                 st.rerun()
             minutos = candado().minutos_bloqueado()
             st.error(f"Demasiados intentos. Espera {minutos} min." if minutos else "Clave incorrecta.")
@@ -690,13 +776,16 @@ P_ENLACES = st.Page(pantalla_productos, title="Enlaces", icon=":material/link:",
 MENU = [P_INICIO, P_CREAR, P_CLIENTES, P_PIN, P_SEGURIDAD, P_ENLACES]
 
 ui.estilos()
-dentro = st.session_state.get("dentro", False)
+recuperar_sesion()
+dentro = st.session_state.dentro
 if dentro and not core.sesion_vigente(st.session_state.get("ultimo"), time.time()):
-    st.session_state.clear()
-    st.session_state.expiro, dentro = True, False
+    cerrar_sesion(expiro=True)
+    dentro = False
 pagina = st.navigation(MENU, position="hidden")
+galleta()
 if dentro:
     st.session_state.ultimo = time.time()
+    sesiones().usar(st.session_state.get("ficha_sesion"), secreto("MASTER_PASSWORD"), time.time())
     if st.session_state.get("pantalla") != pagina.url_path:  # un PIN recién creado no queda a la vista al salir
         st.session_state.pop("entregar", None)
         st.session_state.pop("respaldo", None)

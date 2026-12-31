@@ -373,3 +373,43 @@ def test_datos_de_pago_si_fallan_no_rompen_nada():
 
     assert core.leer_datos_pago(Sesion(Resp(200, {"paginas": [pagina]}))) == {"https://p.test/uno": pagina}
     assert core.leer_datos_pago(Sesion(Resp(404))) == {} and core.leer_datos_pago(Sesion(Resp(200, {}))) == {}
+
+
+def test_sesion_sobrevive_a_recargar_y_vence():
+    s = core.Sesiones(minutos=30, horas=6)
+    ficha = s.abrir("clave-maestra", 0)
+    assert "clave" not in ficha and len(ficha) == 64
+    assert s.usar(ficha, "clave-maestra", 29 * 60)
+    assert s.usar(ficha, "clave-maestra", 58 * 60)  # cada uso la renueva
+    assert not s.usar(ficha, "clave-maestra", 89 * 60)  # 31 minutos sin uso
+    assert not s.usar(ficha, "clave-maestra", 58 * 60)  # y ya no vuelve
+    assert not s.usar(None, "clave-maestra", 0) and not s.usar("inventada", "clave-maestra", 0)
+
+
+def test_sesion_muere_al_salir_al_cambiar_la_clave_y_a_las_seis_horas():
+    s = core.Sesiones(minutos=30, horas=6)
+    ficha = s.abrir("clave-maestra", 0)
+    s.cerrar(ficha)
+    assert not s.usar(ficha, "clave-maestra", 1)
+    assert not s.usar(s.abrir("clave-maestra", 0), "otra-clave", 1)
+    assert not s.usar(s.abrir("", 0), "", 1)
+    ficha = s.abrir("clave-maestra", 0)
+    assert all(s.usar(ficha, "clave-maestra", m * 60) for m in range(20, 360, 20))
+    assert not s.usar(ficha, "clave-maestra", 360 * 60)
+
+
+def test_una_vez_guarda_una_sola_vez_y_deja_reintentar_un_fallo():
+    una, hechas = core.UnaVez(limite=2), []
+    assert una.hacer("a", lambda: hechas.append(1) or "clave") == "clave"
+    assert una.hacer("a", lambda: hechas.append(1) or "otra") == "clave"
+    una.olvidar("a")
+    assert una.hacer("a", lambda: "nueva") == "nueva"
+
+    def falla():
+        raise core.MasterError("sin red")
+
+    with pytest.raises(core.MasterError):
+        una.hacer("b", falla)
+    assert una.hacer("b", lambda: 2) == 2 and una.hacer("c", lambda: 3) == 3
+    assert una.hacer("a", lambda: "limpio") == "limpio"  # solo recuerda las últimas
+    assert hechas == [1]

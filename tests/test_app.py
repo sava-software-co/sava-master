@@ -101,7 +101,8 @@ def test_reactivar_avisa_cambio_guardado(monkeypatch):
     at.segmented_control[0].set_value("Estado").run()
     next(b for b in at.button if b.label == "Reactivar programa").click().run()
     assert hechos == [("la-esquina", True)]
-    assert not at.exception and at.session_state["aviso"].startswith("Cambio guardado")
+    assert not at.exception and any(t.value.startswith("Cambio guardado") for t in at.toast)
+    assert at.segmented_control[0].value == "Estado"  # la ventana sigue abierta en la misma sección
 
 
 def test_sesion_vence_sin_uso(app, monkeypatch):
@@ -214,3 +215,42 @@ def test_respaldo_exige_la_clave_maestra(monkeypatch):
         if clave != CLAVE:
             assert any("Clave incorrecta" in e.value for e in at.error)
     assert not at.exception and hechos == [["SAVA Basic", "SAVA Fidelización", "Catálogo"]]
+
+
+def test_un_doble_toque_al_crear_no_pierde_la_clave(monkeypatch):
+    creados = []
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS)
+    monkeypatch.setattr(core.Registro, "crear", lambda self, *_a: creados.append(1) or ("cafe", {"Clave": f"clave-{len(creados)}"}))
+    monkeypatch.setattr(core.Catalogo, "marcar", lambda *_a: None)
+    at = directo(monkeypatch, "app.crear()")
+    next(t for t in at.text_input if t.label == "Nombre del negocio").input("Café").run()
+    at.session_state["ficha-crear"] = "misma"
+    import app
+    app.una_vez().hacer("misma", lambda: core.Registro.crear(None))  # el primer toque ya había guardado
+    next(b for b in at.button if b.label == "Crear programa").click().run()
+    assert not at.exception and len(creados) == 1
+    assert at.session_state["nuevo"]["claves"] == {"Clave": "clave-1"}
+
+
+def test_filtros_y_datos_escritos_no_se_reinician(monkeypatch):
+    datos = {"clientes": [DATOS["clientes"][0], DATOS["clientes"][1]], "enlaces": [], "errores": []}
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: datos)
+    at = directo(monkeypatch, "app.pantalla_clientes()")
+    at.pills(key="clientes_filtro").set_value("Suspendidos").run()
+    datos["clientes"] = [DATOS["clientes"][0], DATOS["clientes"][1], FID | {"activo": False}]
+    st.cache_data.clear()
+    at.run()  # el grupo pasa de 1 a 2 y el filtro sigue donde estaba
+    assert at.pills(key="clientes_filtro").value == "Suspendidos"
+    at = directo(monkeypatch, "app.crear()")
+    next(t for t in at.text_input if t.key == "crear_slug").input("mi-enlace").run()
+    next(t for t in at.text_input if t.key == "crear_nombre").input("Otro nombre").run()
+    assert next(t for t in at.text_input if t.key == "crear_slug").value == "mi-enlace"
+
+
+def test_salir_borra_la_sesion_del_navegador(app):
+    at = entrar(app)
+    ficha = at.session_state["ficha_sesion"]
+    assert CLAVE not in ficha
+    next(b for b in at.button if b.label == "Salir").click().run()
+    assert not at.exception and at.session_state["dentro"] is False
+    assert "max-age=0" in html(at)

@@ -16,6 +16,7 @@ import json
 import math
 import re
 import secrets
+import threading
 import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -105,6 +106,75 @@ def nivel_hash(guardado: str) -> str:
     partes = guardado.split("$")
     valido = len(partes) == 4 and partes[0].startswith("pbkdf2") and partes[1].isdigit() and all(partes[2:])
     return "fuerte" if valido and int(partes[1]) >= _ITERACIONES else "debil"
+
+
+class Sesiones:
+    """Sesiones abiertas, para que recargar la página no saque de Master.
+
+    El navegador guarda solo un número al azar, nunca la clave. Lo demás vive en la memoria del servidor:
+    vence tras 30 minutos sin uso, dura como máximo 6 horas y muere con «Salir» o si cambia la clave maestra.
+    """
+
+    def __init__(self, minutos: int = 30, horas: int = 6) -> None:
+        self._uso_s, self._tope_s = minutos * 60, horas * 3600
+        self._abiertas: dict[str, tuple[float, float, str]] = {}  # ficha -> (inicio, último uso, huella)
+        self._candado = threading.Lock()
+
+    @staticmethod
+    def _huella(maestra: str) -> str:
+        return hashlib.sha256(f"sava-master-sesion:{maestra}".encode()).hexdigest()
+
+    def abrir(self, maestra: str, ahora: float) -> str:
+        ficha = secrets.token_hex(32)
+        with self._candado:
+            self._abiertas = {f: s for f, s in self._abiertas.items() if self._sirve(s, ahora)}
+            self._abiertas[ficha] = (ahora, ahora, self._huella(maestra))
+        return ficha
+
+    def _sirve(self, sesion: tuple[float, float, str], ahora: float) -> bool:
+        inicio, uso, _ = sesion
+        return 0 <= ahora - uso < self._uso_s and 0 <= ahora - inicio < self._tope_s
+
+    def usar(self, ficha: str | None, maestra: str, ahora: float) -> bool:
+        """¿Sigue abierta? Si sí, cuenta como uso."""
+        with self._candado:
+            sesion = self._abiertas.get(ficha or "")
+            if sesion is None or not maestra:
+                return False
+            if not self._sirve(sesion, ahora) or not hmac.compare_digest(sesion[2], self._huella(maestra)):
+                del self._abiertas[ficha]
+                return False
+            self._abiertas[ficha] = (sesion[0], ahora, sesion[2])
+            return True
+
+    def cerrar(self, ficha: str | None) -> None:
+        with self._candado:
+            self._abiertas.pop(ficha or "", None)
+
+
+class UnaVez:
+    """Un doble toque manda la misma operación dos veces: se guarda una y las dos reciben la misma respuesta.
+
+    Sin esto, el segundo toque al crear un negocio decía «ya existe» y la clave recién creada se perdía.
+    """
+
+    def __init__(self, limite: int = 20) -> None:
+        self._hechas: dict[str, object] = {}
+        self._limite, self._candado = limite, threading.RLock()
+
+    def hacer(self, ficha: str, accion):
+        with self._candado:
+            if ficha not in self._hechas:
+                resultado = accion()  # si falla no se recuerda, y se puede volver a intentar
+                self._hechas[ficha] = resultado
+                while len(self._hechas) > self._limite:
+                    del self._hechas[next(iter(self._hechas))]
+            return self._hechas[ficha]
+
+    def olvidar(self, ficha: str) -> None:
+        """La respuesta ya está en pantalla: las claves no se quedan en memoria."""
+        with self._candado:
+            self._hechas.pop(ficha, None)
 
 
 class Candado:
