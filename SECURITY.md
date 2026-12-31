@@ -5,7 +5,10 @@ Protocolo de ciberseguridad de SAVA: seguridad ante todo, con privacidad, buen f
 ## Qué protege el programa
 - **Entrada:** clave maestra en Secrets (`MASTER_PASSWORD`, 10 caracteres o más), comparada en tiempo
   constante. Tras 5 claves malas se bloquea 15 minutos para todo el servidor.
-- **Sesión:** se cierra sola tras 30 minutos sin uso, por si el equipo queda abierto.
+- **Sesión:** se cierra sola tras 30 minutos sin uso, por si el equipo queda abierto. Recargar la página no la cierra:
+  el navegador guarda un número al azar (nunca la clave) que vence con esos mismos 30 minutos, dura máximo 6 horas y
+  se anula con «Salir», al cambiar la clave maestra o al reiniciar la app.
+- **Doble toque:** crear un negocio o cambiar un acceso se guarda una sola vez, y la clave se olvida al mostrarla.
 - **Claves de los clientes:** se generan al azar y solo se guarda su resumen (PBKDF2-SHA256, 600.000 vueltas).
   Se muestran una sola vez, al crearlas.
 - **PIN de Fidelización:** los escritos a mano llevan de 6 a 12 números y no pueden ser fáciles (111111, 123456).
