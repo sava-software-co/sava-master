@@ -110,6 +110,31 @@ def nivel_hash(guardado: str) -> str:
     return "fuerte" if valido and int(partes[1]) >= _ITERACIONES else "debil"
 
 
+def clave_maestra_valida(clave: str, guardada: str) -> bool:
+    """Contra lo que hay en Secrets: la huella `pbkdf2$…` (recomendado) o el texto. En tiempo constante."""
+    if not clave or not guardada or len(clave) > 128:
+        return False
+    if not guardada.startswith("pbkdf2$"):
+        return hmac.compare_digest(clave.encode(), guardada.encode())
+    try:
+        _, vueltas, sal, esperado = guardada.split("$")
+        h = hashlib.pbkdf2_hmac("sha256", clave.encode(), bytes.fromhex(sal), int(vueltas))
+        return hmac.compare_digest(h, bytes.fromhex(esperado))
+    except (ValueError, OverflowError):
+        return False
+
+
+def linea_secreto(clave: str, repetida: str) -> str:
+    """La línea lista para pegar en los Secrets de cada programa. Lleva la huella, nunca la clave."""
+    if len(clave) < CLAVE_MIN or len(clave) > 128:
+        raise ValueError(f"La clave debe tener entre {CLAVE_MIN} y 128 caracteres.")
+    if clave != clave.strip():
+        raise ValueError("La clave no puede empezar ni terminar con un espacio.")
+    if clave != repetida:
+        raise ValueError("Las dos claves no coinciden.")
+    return f'MASTER_PASSWORD = "{hashear(clave)}"'
+
+
 class Sesiones:
     """Sesiones abiertas, para que recargar la página no saque de Master.
 
@@ -196,7 +221,7 @@ class Candado:
     def probar(self, clave: str, correcta: str) -> bool:
         if self.minutos_bloqueado() or not correcta:
             return False
-        if hmac.compare_digest(clave.encode(), correcta.encode()):
+        if clave_maestra_valida(clave, correcta):
             self._fallos.clear()
             return True
         self._fallos.append(self._reloj())
