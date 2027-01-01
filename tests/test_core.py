@@ -275,6 +275,14 @@ def test_revisar_base_avisa_publica_y_permiso_por_vencer():
     assert core.leer_vencimiento("") is None
 
 
+def test_permiso_sin_vencimiento_no_es_alerta():
+    """Joseph crea los permisos sin vencimiento: no deben salir como pendiente."""
+    info = {"privada": True, "historial": True, "cambios": [], "vence": None}
+    hallazgos = core.revisar_base("SAVA Basic", info, core.datetime(2027, 1, 1, tzinfo=core.UTC))
+    assert {h["nivel"] for h in hallazgos} == {"ok"}
+    assert "sin vencimiento" in hallazgos[-1]["titulo"]
+
+
 def test_auditar_sigue_si_una_base_falla_y_limpia_el_informe():
     class Base:
         def __init__(self, falla):
