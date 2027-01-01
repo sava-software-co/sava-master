@@ -265,3 +265,24 @@ def test_prepara_la_linea_cifrada_sin_mostrar_la_clave(monkeypatch):
     next(b for b in at.button if b.label == "Preparar la línea").click().run()
     assert not at.exception
     assert at.code[0].value.startswith('MASTER_PASSWORD = "pbkdf2$600000$') and "inventada" not in at.code[0].value
+
+
+def recargada(ficha):
+    """Otra visita del mismo navegador: Streamlit Cloud no entrega cookies, responde el lector."""
+    at = AppTest.from_file(str(Path(__file__).parent.parent / "app.py"), default_timeout=30)
+    at.secrets.update({"MASTER_PASSWORD": CLAVE, "GITHUB_TOKEN": "token-de-prueba", "REPO_BASIC": "sava/base"})
+    at.session_state["lector"] = {"respuesta": {"ficha": ficha}}
+    return at.run()
+
+
+def test_recargar_no_pide_la_clave_y_salir_si_cierra(app, monkeypatch):
+    del_servidor = core.Sesiones()  # una sola memoria para todas las visitas, como en el servidor
+    monkeypatch.setattr(core, "Sesiones", lambda: del_servidor)
+    at = entrar(app)
+    ficha = at.session_state["ficha_sesion"]
+    otra = recargada(ficha)
+    assert not otra.exception and otra.session_state["dentro"] is True
+    assert recargada("inventada").session_state["dentro"] is False
+    assert recargada("").session_state["dentro"] is False
+    next(b for b in otra.button if b.label == "Salir").click().run()
+    assert recargada(ficha).session_state["dentro"] is False

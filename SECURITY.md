@@ -10,6 +10,7 @@ Protocolo de ciberseguridad de SAVA: seguridad ante todo, con privacidad, buen f
 - **Sesión:** se cierra sola tras 30 minutos sin uso, por si el equipo queda abierto. Recargar la página no la cierra:
   el navegador guarda un número al azar (nunca la clave) que vence con esos mismos 30 minutos, dura máximo 6 horas y
   se anula con «Salir», al cambiar la clave maestra o al reiniciar la app.
+  Streamlit Cloud no entrega las cookies al servidor: un lector invisible la toma en el navegador y aquí se valida igual.
 - **Doble toque:** crear un negocio o cambiar un acceso se guarda una sola vez, y la clave se olvida al mostrarla.
 - **Claves de los clientes:** se generan al azar y solo se guarda su resumen (PBKDF2-SHA256, 600.000 vueltas).
   Se muestran una sola vez, al crearlas.

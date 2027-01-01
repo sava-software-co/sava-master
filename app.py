@@ -715,34 +715,59 @@ def pantalla_productos() -> None:
 
 
 COOKIE = "sava_master_sesion"
+# Streamlit Cloud quita las cookies antes de que lleguen al servidor: se leen dentro del navegador.
+LECTOR = st.components.v2.component("sava_master_lector", js="""
+export default function ({ data, setStateValue }) {
+  const inicio = data.nombre + "=";
+  const hallada = document.cookie.split(";").map((c) => c.trim()).find((c) => c.startsWith(inicio));
+  setStateValue("respuesta", { ficha: hallada ? hallada.slice(inicio.length) : "" });
+}
+""")
 
 
 def abrir_sesion(maestra: str) -> None:
-    st.session_state.dentro = True
+    st.session_state.dentro = st.session_state.revisado = True
     st.session_state.ultimo = time.time()
     st.session_state.ficha_sesion = st.session_state.escribir_cookie = sesiones().abrir(maestra, time.time())
 
 
 def recuperar_sesion() -> None:
     """Tras recargar la página: sigue dentro si la sesión de este navegador aún está abierta."""
-    if "dentro" in st.session_state:
+    st.session_state.setdefault("dentro", False)
+    if st.session_state.dentro or st.session_state.get("revisado"):
         return
     guardada = st.context.cookies.get(COOKIE)
+    if not isinstance(guardada, str):
+        guardada = ficha_del_navegador()
+    if guardada is None:
+        return  # el navegador aún no responde: se intenta en la siguiente vuelta
+    st.session_state.revisado = True
     st.session_state.dentro = sesiones().usar(guardada, secreto("MASTER_PASSWORD"), time.time())
     if st.session_state.dentro:
         st.session_state.ultimo, st.session_state.ficha_sesion = time.time(), guardada
 
 
+def ficha_del_navegador() -> str | None:
+    """Lo que respondió el lector: la ficha, "" si no hay, None si aún no responde."""
+    respuesta = (st.session_state.get("lector") or {}).get("respuesta")
+    if respuesta is None:
+        return None
+    ficha = respuesta.get("ficha")
+    return ficha if isinstance(ficha, str) else ""
+
+
 def cerrar_sesion(**dejar) -> None:
     sesiones().cerrar(st.session_state.get("ficha_sesion"))
     st.session_state.clear()
-    st.session_state.update(dentro=False, escribir_cookie="", **dejar)
+    st.session_state.update(dentro=False, revisado=True, escribir_cookie="", **dejar)
 
 
 def galleta() -> None:
     """Escribe o borra la ficha del navegador. El contenedor existe siempre: si apareciera y desapareciera,
     movería lo de abajo y la página se redibujaría desde cero."""
     with st.container(key="galleta"):
+        if not st.session_state.dentro and not st.session_state.get("revisado"):
+            LECTOR(key="lector", data={"nombre": COOKIE}, on_respuesta_change=lambda: None)
         ficha_nueva = st.session_state.pop("escribir_cookie", None)
         if ficha_nueva is not None:
             st.html(f"<script>document.cookie = '{COOKIE}={ficha_nueva}; path=/; SameSite=Lax"
