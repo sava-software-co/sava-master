@@ -603,14 +603,32 @@ def elegir_y_cambiar(clientes: list[dict]) -> None:
         panel_acceso(c)
 
 
+def panel_clave_maestra() -> None:
+    with st.container(key="panel_maestra"):
+        ui.cabeza("Clave maestra de todos los programas",
+                  "Escríbela y copia la línea cifrada en los Secrets de cada programa. Aquí no se guarda.")
+        with st.form("maestra", border=False, clear_on_submit=True):
+            clave = st.text_input("Clave maestra nueva", type="password", autocomplete="new-password")
+            repetida = st.text_input("Repítela", type="password", autocomplete="new-password")
+            enviado = st.form_submit_button("Preparar la línea", type="primary", width="stretch")
+        if enviado:
+            try:
+                linea = core.linea_secreto(clave, repetida)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.code(linea, language="toml", wrap_lines=True)
+                st.caption("Pégala como primera línea de los Secrets. Si ya hay una línea MASTER_PASSWORD, reemplázala.")
+
+
 def pantalla_pin() -> None:
     ui.hero("PIN y claves", "Cambia el acceso de cualquier negocio. El nuevo se muestra una sola vez.")
     if "SAVA Fidelización" in faltantes():
         with st.container(key="panel_falta_pin"):
             st.info(aviso_sin_conectar("SAVA Fidelización"))
-    if not programas():
-        return
-    elegir_y_cambiar(sorted(cargar()["clientes"], key=lambda c: c["nombre"].lower()))
+    if programas():
+        elegir_y_cambiar(sorted(cargar()["clientes"], key=lambda c: c["nombre"].lower()))
+    panel_clave_maestra()
 
 
 def pantalla_seguridad() -> None:

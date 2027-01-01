@@ -254,3 +254,14 @@ def test_salir_borra_la_sesion_del_navegador(app):
     next(b for b in at.button if b.label == "Salir").click().run()
     assert not at.exception and at.session_state["dentro"] is False
     assert "max-age=0" in html(at)
+
+
+def test_prepara_la_linea_cifrada_sin_mostrar_la_clave(monkeypatch):
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS)
+    at = directo(monkeypatch, "app.panel_clave_maestra()")
+    campos = {t.label: t for t in at.text_input}
+    campos["Clave maestra nueva"].input("maestra-inventada-7")
+    campos["Repítela"].input("maestra-inventada-7")
+    next(b for b in at.button if b.label == "Preparar la línea").click().run()
+    assert not at.exception
+    assert at.code[0].value.startswith('MASTER_PASSWORD = "pbkdf2$600000$') and "inventada" not in at.code[0].value

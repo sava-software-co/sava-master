@@ -421,3 +421,19 @@ def test_una_vez_guarda_una_sola_vez_y_deja_reintentar_un_fallo():
     assert una.hacer("b", lambda: 2) == 2 and una.hacer("c", lambda: 3) == 3
     assert una.hacer("a", lambda: "limpio") == "limpio"  # solo recuerda las últimas
     assert hechas == [1]
+
+
+def test_clave_maestra_cifrada_abre_y_la_huella_no_sirve_de_clave():
+    linea = core.linea_secreto("maestra-inventada-7", "maestra-inventada-7")
+    huella = linea.removeprefix('MASTER_PASSWORD = "').removesuffix('"')
+    assert "inventada" not in linea and core.nivel_hash(huella) == "fuerte"
+    assert core.Candado().probar("maestra-inventada-7", huella)
+    assert not core.Candado().probar("maestra-inventada-8", huella)
+    assert not core.Candado().probar(huella, huella)
+    assert not core.clave_maestra_valida("maestra-inventada-7", "pbkdf2$600000$zz$zz")
+
+
+@pytest.mark.parametrize("clave,repetida", [("corta", "corta"), ("maestra-inventada-7", "otra"), (" con-espacio-77", " con-espacio-77")])
+def test_linea_secreto_rechaza(clave, repetida):
+    with pytest.raises(ValueError):
+        core.linea_secreto(clave, repetida)
