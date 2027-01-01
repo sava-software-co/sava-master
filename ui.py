@@ -20,7 +20,7 @@ ICONO = str(ASSETS / "icono.png")
 # no carga la imagen otra vez en cada clic. La dirección es relativa: sirve en Streamlit Cloud y en local.
 LOGO_CLARO = "app/static/logo_claro.png"
 AZUL = "#1D4ED8"
-LEMA = "En SAVA llevamos la tecnología a tu negocio para hacerlo crecer"
+LEMA = "SAVA Lleva La Tecnología A Tu Negocio Para Hacerlo Crecer"
 _ETIQUETAS = {"Cliente": "ok", "Prospecto": "azul", "Suspendido": "alerta"}
 
 CSS = """
