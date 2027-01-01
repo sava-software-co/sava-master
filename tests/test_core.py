@@ -1,7 +1,10 @@
 import base64
+import hashlib
+import io
 import json
 
 import pytest
+from PIL import Image
 
 import core
 
@@ -421,6 +424,65 @@ def test_una_vez_guarda_una_sola_vez_y_deja_reintentar_un_fallo():
     assert una.hacer("b", lambda: 2) == 2 and una.hacer("c", lambda: 3) == 3
     assert una.hacer("a", lambda: "limpio") == "limpio"  # solo recuerda las últimas
     assert hechas == [1]
+
+
+class BaseFalsa:
+    """Repositorio con varios archivos: el registro y los logos."""
+
+    def __init__(self, sin_logo=False):
+        self.archivos, self.sin_logo = {}, sin_logo
+
+    def get(self, url, **_):
+        ruta = url.partition("/contents/")[2]
+        if ruta not in self.archivos:
+            return Resp(200 if not ruta else 404)
+        return Resp(200, {"content": self.archivos[ruta], "sha": str(len(self.archivos[ruta]))})
+
+    def put(self, url, json=None, **_):
+        ruta = url.partition("/contents/")[2]
+        if self.sin_logo and ruta.endswith(".png"):
+            return Resp(403)
+        assert (ruta in self.archivos) == ("sha" in json)  # reemplazar exige la versión actual
+        self.archivos[ruta] = json["content"]
+        return Resp(200)
+
+
+def imagen(tamano=(900, 300), formato="PNG"):
+    salida = io.BytesIO()
+    Image.new("RGB", tamano, "red").save(salida, formato)
+    return salida.getvalue()
+
+
+@pytest.mark.parametrize(("clase", "ruta"), [
+    (core.Registro, "negocios/cafe-luna/logo.png"),
+    (core.RegistroFidelizacion, "data/negocios/cafe-luna-logo.png"),
+])
+def test_el_logo_queda_donde_lo_lee_cada_programa(clase, ruta):
+    base = BaseFalsa()
+    r = clase("sava/base", "token-de-prueba", session=base)
+    slug, _ = r.crear("Café Luna", "", "general")
+    png = core.preparar_logo(imagen(formato="JPEG"), r.tamano_logo)
+    r.guardar_logo(slug, png)
+    r.guardar_logo(slug, png)  # un doble toque deja lo mismo
+    assert base64.b64decode(base.archivos[ruta]) == png
+    guardada = Image.open(io.BytesIO(png))
+    assert guardada.format == "PNG" and guardada.size[0] == r.tamano_logo[0]
+    if clase is core.Registro:
+        assert r.leer()[0]["negocios"][0]["logo"] == hashlib.sha256(png).hexdigest()[:16]
+
+
+@pytest.mark.parametrize("crudo", [b"", b"no es una imagen", b"x" * (core.LOGO_MAXIMO + 1)])
+def test_un_archivo_que_no_es_logo_se_rechaza(crudo):
+    with pytest.raises(core.MasterError):
+        core.preparar_logo(crudo, (480, 240))
+
+
+def test_si_el_logo_falla_el_registro_no_lo_anuncia():
+    r = core.Registro("sava/base", "token-de-prueba", session=BaseFalsa(sin_logo=True))
+    slug, _ = r.crear("Café Luna", "", "general")
+    with pytest.raises(core.MasterError):
+        r.guardar_logo(slug, core.preparar_logo(imagen(), r.tamano_logo))
+    assert r.leer()[0]["negocios"][0]["logo"] == ""
 
 
 def test_clave_maestra_cifrada_abre_y_la_huella_no_sirve_de_clave():

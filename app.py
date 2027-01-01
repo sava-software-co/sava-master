@@ -452,7 +452,7 @@ def formulario(clientes: list[dict]) -> None:
                                    placeholder="Como lo ve su clientela")
             if "admin" in info:  # el tipo es único y el color se elige dentro del programa
                 perfil, color = next(iter(info["perfiles"])), ui.AZUL
-                st.caption("El color, el logo y el premio se ponen después, en Administración del negocio.")
+                st.caption("El color y el premio se ponen después, en Administración del negocio.")
             else:
                 a, b = st.columns([3, 1])
                 perfil = a.selectbox("Tipo de negocio", list(info["perfiles"]), format_func=info["perfiles"].get,
@@ -460,6 +460,8 @@ def formulario(clientes: list[dict]) -> None:
                 color = b.color_picker("Color", ui.AZUL, key="crear_color")
             slug = st.text_input("Final del enlace (opcional)", live=True, max_chars=40, key="crear_slug",
                                  placeholder=core.slugify(nombre) or "Se arma con el nombre")
+            archivo = st.file_uploader("Logo del cliente (opcional)", type=["png", "jpg", "jpeg"], max_upload_size=2,
+                                       key="crear_logo", help="PNG o JPG de hasta 2 MB.")
             escritos = elegir_pines(core.ROLES, "crear", "PIN de mostrador y administración") if "admin" in info else {}
         with cabeza_2.container():
             ui.paso(2, "Escribe los datos", bool(nombre.strip()))
@@ -482,14 +484,22 @@ def formulario(clientes: list[dict]) -> None:
             if not sesion_al_dia():
                 st.rerun(scope="app")
             try:
+                destino = registro(programa)
+                logo = core.preparar_logo(archivo.getvalue(), destino.tamano_logo) if archivo else None
                 with st.spinner("Creando el programa…"):
                     final, claves = una_vez().hacer(
-                        ficha("crear"), lambda: registro(programa).crear(nombre, slug, perfil, color, **extra))
+                        ficha("crear"), lambda: destino.crear(nombre, slug, perfil, color, **extra))
             except core.MasterError as error:
                 st.error(str(error))
                 return
             st.session_state.nuevo = {"nombre": nombre.strip(), "url": f"{info['url']}/?n={final}", "claves": claves,
-                                      "admin": info.get("admin", "")}
+                                      "admin": info.get("admin", ""), "logo": ""}
+            if logo:
+                try:
+                    destino.guardar_logo(final, logo)
+                    st.session_state.nuevo["logo"] = "si"
+                except core.MasterError:
+                    st.session_state.nuevo["logo"] = "no"
             terminar("crear")
             avisar(f"{nombre.strip()} creado")
             try:
@@ -512,8 +522,12 @@ def crear() -> None:
             b.link_button("Enviar por WhatsApp", f"https://wa.me/?text={quote(texto)}", icon=":material/send:",
                           width="stretch")
             c.button("Crear otro", icon=":material/add:", width="stretch", on_click=st.session_state.pop, args=("nuevo",))
+            if nuevo.get("logo") == "no":
+                st.warning("El programa quedó creado, pero el logo no se guardó."
+                           + (" Súbelo después en su Administración." if nuevo["admin"] else ""))
             if nuevo["admin"]:
-                st.info("Falta un paso: entra a Administración con su PIN y pon el nombre, el color, el logo y el premio. "
+                falta = "el color y el premio" if nuevo.get("logo") == "si" else "el color, el logo y el premio"
+                st.info(f"Falta un paso: entra a Administración con su PIN y guarda el nombre, {falta}. "
                         f"[Abrir Administración]({nuevo['url']}{nuevo['admin']})")
             st.caption("El mensaje de WhatsApp lleva solo el enlace. El acceso lo envías tú aparte.")
         return

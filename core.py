@@ -18,6 +18,7 @@ import re
 import secrets
 import threading
 import time
+import warnings
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -25,6 +26,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 import segno
+from PIL import Image
 
 RUTA_REGISTRO = "negocios/_registro.json"
 RUTA_CATALOGO = "master/catalogo.json"  # enlaces de todo lo vendido: vive en una base privada, nunca en el código
@@ -237,6 +239,25 @@ def leer_vencimiento(texto: str) -> datetime | None:
     return None
 
 
+LOGO_MAXIMO = 2 * 1024 * 1024
+
+
+def preparar_logo(crudo: bytes, tamano: tuple[int, int]) -> bytes:
+    """PNG limpio y liviano. Volver a dibujarlo quita los metadatos y cualquier cosa escondida en el archivo."""
+    if len(crudo) > LOGO_MAXIMO:
+        raise MasterError("El logo pesa más de 2 MB. Usa una imagen más liviana.")
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            imagen = Image.open(io.BytesIO(crudo), formats=("PNG", "JPEG")).convert("RGBA")
+    except Exception as error:  # Pillow lanza muchos tipos si el archivo está dañado
+        raise MasterError("No se pudo leer el logo. Usa una imagen PNG o JPG.") from error
+    imagen.thumbnail(tamano, Image.Resampling.LANCZOS)
+    salida = io.BytesIO()
+    imagen.save(salida, "PNG")
+    return salida.getvalue()
+
+
 class ArchivoJson:
     """Un archivo JSON de un repositorio privado, vía la API de contenidos de GitHub."""
 
@@ -315,6 +336,23 @@ class ArchivoJson:
     def base(self) -> str:
         return self._repo_url
 
+    def _subir(self, ruta: str, contenido: bytes, mensaje: str) -> None:
+        """Guarda un archivo suelto de la base (el logo). Repetirlo deja el mismo resultado."""
+        url = f"{self._repo_url}/contents/{ruta}"
+        for _ in range(3):
+            r = self._pedir("get", url, params={"ref": self._branch})
+            if r.status_code not in (200, 404):
+                raise MasterError(f"GitHub respondió {r.status_code} al guardar el logo.")
+            cuerpo = {"message": mensaje, "branch": self._branch, "content": base64.b64encode(contenido).decode()}
+            if r.status_code == 200:
+                cuerpo["sha"] = r.json()["sha"]
+            r = self._pedir("put", url, json=cuerpo)
+            if r.status_code in (200, 201):
+                return
+            if r.status_code not in (409, 422):
+                break
+        raise MasterError(f"GitHub respondió {r.status_code}: el logo no se guardó.")
+
     def actualizar(self, cambio, mensaje: str) -> None:
         for _ in range(3):
             contenido, sha = self.leer()
@@ -366,6 +404,13 @@ class Registro(ArchivoJson):
 
         self.actualizar(cambio, f"Crea negocio {slug}")
         return slug, {"Clave": clave}
+
+    tamano_logo = (480, 240)  # el de core/logo.py de Basic y Stock
+
+    def guardar_logo(self, slug: str, png: bytes) -> None:
+        """Igual que `guardar_logo` de Basic y Stock: la imagen en la carpeta del negocio y su versión en el registro."""
+        self._subir(f"negocios/{slug}/logo.png", png, f"Logo de {slug}")
+        self._cambiar(slug, f"Imagen de {slug}", logo=hashlib.sha256(png).hexdigest()[:16])
 
     def _cambiar(self, slug: str, mensaje: str, **campos) -> None:
         def cambio(datos: dict) -> None:
@@ -461,6 +506,12 @@ class RegistroFidelizacion(ArchivoJson):
 
         self.actualizar(cambio, f"negocios: alta de {slug}")
         return slug, pines
+
+    tamano_logo = (512, 512)  # el de sava_loyalty/logo.py
+
+    def guardar_logo(self, slug: str, png: bytes) -> None:
+        """Queda junto a los datos del negocio; su Administración lo toma al guardar por primera vez."""
+        self._subir(f"data/negocios/{slug}-logo.png", png, f"logo: {slug}")
 
     def _cambiar(self, slug: str, mensaje: str, **campos) -> None:
         def cambio(datos: dict) -> None:
