@@ -24,7 +24,7 @@ Protocolo de ciberseguridad de SAVA: seguridad ante todo, con privacidad, buen f
   solas y siempre vuelven a leer antes de guardar, para no pisar ni duplicar cambios.
 
 ## Pasos que hace Joseph en GitHub y Streamlit
-1. Tokens fine-grained con `Contents: Read and write` solo en las bases de datos, con vencimiento.
+1. Tokens fine-grained con `Contents: Read and write` solo en las bases de datos, sin vencimiento. Si uno se filtra, anularlo en GitHub.
 2. En este repositorio: Dependabot alerts y security updates, Secret scanning, Push protection y proteger `main`.
 3. Cambiar la clave maestra si alguien más la vio.
 

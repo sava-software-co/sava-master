@@ -75,7 +75,7 @@ def entrar(at):
 def test_entrada_pide_clave_y_muestra_el_lema(app):
     app.run()
     assert not app.exception
-    assert "En SAVA llevamos la tecnología a tu negocio para hacerlo crecer" in html(app)
+    assert "SAVA Lleva La Tecnología A Tu Negocio Para Hacerlo Crecer" in html(app)
     app.text_input[0].input("mala-clave-123")
     app.button[0].click().run()
     assert any("Clave incorrecta" in e.value for e in app.error)

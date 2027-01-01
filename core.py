@@ -590,8 +590,7 @@ def revisar_base(programa: str, info: dict, ahora: datetime) -> list[dict]:
         salida.append(hallazgo("ok", "Copias de cada cambio", "Si algo se daña, se puede volver a una versión anterior."))
     vence = info["vence"]
     if vence is None:
-        salida.append(hallazgo("atencion", "Permiso sin fecha de vencimiento",
-                               "GitHub no informó cuándo vence. Conviene un permiso que se renueve cada 90 días."))
+        salida.append(hallazgo("ok", "Permiso de GitHub sin vencimiento", "Sigue activo hasta que lo anules en GitHub."))
     else:
         dias = (vence - ahora).days
         cuando = f"{vence.astimezone(BOGOTA):%d/%m/%Y}"
