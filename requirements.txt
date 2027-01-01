@@ -1,4 +1,5 @@
 streamlit==1.68.0
 requests==2.34.2
 segno==1.6.6
-# Reinicio de la app en Streamlit: 2027-01-01, la sesión sigue abierta al recargar
+pillow==13.0.0
+# Reinicio de la app en Streamlit: 2027-01-01, logo del cliente al crear

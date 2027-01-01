@@ -275,3 +275,28 @@ def test_recargar_no_pide_la_clave_y_salir_si_cierra(app, monkeypatch):
     assert recargada("").session_state["dentro"] is False
     next(b for b in otra.button if b.label == "Salir").click().run()
     assert recargada(ficha).session_state["dentro"] is False
+
+
+@pytest.mark.parametrize("falla", [False, True])
+def test_crear_con_logo(monkeypatch, falla):
+    from tests.test_core import imagen
+
+    guardados = []
+
+    def guardar(self, slug, png):
+        if falla:
+            raise core.MasterError("no")
+        guardados.append((slug, png[:4]))
+
+    monkeypatch.setattr(core, "leer_todo", lambda *_a, **_k: DATOS)
+    monkeypatch.setattr(core.Registro, "crear", lambda self, *_a: ("cafe", {"Clave": "clave-1"}))
+    monkeypatch.setattr(core.Registro, "guardar_logo", guardar)
+    monkeypatch.setattr(core.Catalogo, "marcar", lambda *_a: None)
+    at = directo(monkeypatch, "app.crear()")
+    next(t for t in at.text_input if t.label == "Nombre del negocio").input("Café").run()
+    at.get("file_uploader")[0].set_value(("logo.png", imagen(), "image/png")).run()
+    next(b for b in at.button if b.label == "Crear programa").click().run()
+    assert not at.exception and at.session_state["nuevo"]["claves"] == {"Clave": "clave-1"}
+    assert at.session_state["nuevo"]["logo"] == ("no" if falla else "si")
+    assert guardados == ([] if falla else [("cafe", b"\x89PNG")])
+    assert any("el logo no se guardó" in w.value for w in at.warning) is falla
